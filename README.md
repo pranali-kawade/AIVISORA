@@ -19,32 +19,6 @@ gaps, and generates prioritized technical/content optimization actions.
   action plan. The system never guarantees that an action will cause an AI
   system to rank or recommend a brand.
 
-## Current status: Phase 1 (Foundation & Scaffold)
-
-This repository currently contains **only** the foundational scaffold:
-project structure, configuration handling, core Pydantic schemas, a
-provider-agnostic collector interface, and a minimal Streamlit health-check
-page.
-
-**Live AI collectors (Gemini, OpenRouter), the website crawler, visibility
-analysis, gap/attribution detection, the LangGraph workflow, and the action
-optimizer are NOT implemented yet.** These arrive in later phases.
-
-## Zero-budget constraint
-
-This project is built to run without any paid API usage:
-
-- Gemini API — free tier only.
-- OpenRouter — free models only.
-- Local Python processing wherever possible.
-- Google AI Overview data — used only as explicitly observed/sample data,
-  never via a live/paid API, and never fabricated.
-
-Every collected AI response carries a `source_type` field
-(`live_gemini`, `openrouter_free`, `google_aio_observed`, or `mock`) so that
-live data, open/free-model data, and observed/sample data are never mixed
-silently.
-
 ## High-level planned architecture
 
 ```
