@@ -1,0 +1,26 @@
+# Environment / secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# Streamlit
+.streamlit/
+
+# OS
+.DS_Store
+
+# Results / generated data (keep the folder, ignore generated contents)
+data/results/*
+!data/results/.gitkeep
+
+# Editors
+.vscode/
+.idea/
