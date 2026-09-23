@@ -35,8 +35,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from agents.graph import run_pipeline
+from analysis.gaps import GapCategory, GapFinding, GapStatus
 from analysis.visibility import compute_fan_out_coverage
 from config import settings
+from optimizer.content_drafter import draft_optimization_content
 from prompts.generator import fan_out_queries
 from schemas.models import PromptItem
 
@@ -51,7 +53,7 @@ app.add_middleware(
 
 
 class AuditRequest(BaseModel):
-    """The same inputs ``app.py`` already collects, as a request body."""
+    """The audit inputs the Next.js frontend's form collects, as a request body."""
 
     target_brand: str = Field(..., min_length=1)
     category: str = Field(..., min_length=1)
@@ -71,10 +73,46 @@ class FanOutRequest(BaseModel):
     fan_out_count: int = Field(default=5, ge=1, le=10)
 
 
+class HeadingsInput(BaseModel):
+    """Same shape as ``crawler.parser.Headings`` -- accepted directly from
+    the frontend's already-serialized ``website_data`` / ``competitor_data``
+    (it came from this same backend's own SSE stream in the first place).
+    """
+
+    h1: list[str] = Field(default_factory=list)
+    h2: list[str] = Field(default_factory=list)
+    h3: list[str] = Field(default_factory=list)
+
+
+class EvidencePageInput(BaseModel):
+    """Same shape as ``crawler.parser.PageEvidence`` -- only the fields
+    ``optimizer.content_drafter`` actually reads.
+    """
+
+    url: str = Field(..., min_length=1)
+    title: Optional[str] = None
+    meta_description: Optional[str] = None
+    headings: HeadingsInput = Field(default_factory=HeadingsInput)
+    sections: list[str] = Field(default_factory=list)
+
+
+class DraftContentRequest(BaseModel):
+    """Same shape as ``analysis.gaps.GapFinding`` (minus ``detection_method``,
+    which is irrelevant to drafting) plus the evidence pages to ground the
+    draft in -- both copied from an already-completed audit's own result.
+    """
+
+    category: GapCategory
+    status: GapStatus = GapStatus.OBSERVED
+    summary: str = Field(..., min_length=1)
+    evidence: list[str] = Field(default_factory=list)
+    competitor: Optional[str] = None
+    pages: list[EvidencePageInput] = Field(default_factory=list)
+
+
 def _selected_providers(req: AuditRequest) -> list:
     """The real provider collectors for the environments the caller
-    selected, constructed lazily (mirrors ``app.py``'s existing
-    ``_providers`` helper, extended with the Phase 0 Groq collector).
+    selected, constructed lazily.
     """
     selected: list = []
     if req.use_gemini:
@@ -155,3 +193,22 @@ def fan_out(req: FanOutRequest) -> dict:
         "sub_queries": jsonable_encoder(sub_queries),
         "fan_out_coverage": jsonable_encoder(coverage),
     }
+
+
+@app.post("/optimize/draft")
+def optimize_draft(req: DraftContentRequest) -> dict:
+    """Draft OPTIMIZE content fragments (FAQ pairs / JSON-LD / meta
+    description) for one gap finding, grounded only in the evidence pages
+    the caller supplies. Opt-in per finding from the UI, same as
+    ``/fan-out`` -- never invoked automatically as part of
+    ``/audits/stream``.
+    """
+    finding = GapFinding(
+        category=req.category,
+        status=req.status,
+        summary=req.summary,
+        evidence=tuple(req.evidence),
+        competitor=req.competitor,
+    )
+    draft = draft_optimization_content(finding, req.pages)
+    return jsonable_encoder(draft)

@@ -4,7 +4,6 @@
 # added when the phase that actually needs them is implemented.
 
 pydantic==2.13.5
-streamlit==1.63.0
 python-dotenv==1.2.3
 
 # Phase 3B: current official Google Gen AI SDK (`from google import genai`),

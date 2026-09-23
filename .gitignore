@@ -11,9 +11,6 @@ env/
 *.egg-info/
 .pytest_cache/
 
-# Streamlit
-.streamlit/
-
 # OS
 .DS_Store
 

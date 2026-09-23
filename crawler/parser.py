@@ -1,8 +1,8 @@
 """Website evidence parser (Phase 5B).
 
 Deterministic, provider-independent parsing of the ``AcquiredPage`` objects
-produced by ``crawler.tavily``. Input is the already-acquired page URL and
-text (Tavily returns markdown by default; HTML is also handled). Output is
+produced by ``crawler.firecrawl``. Input is the already-acquired page URL and
+text (Firecrawl returns markdown by default; HTML is also handled). Output is
 a project-owned :class:`PageEvidence`.
 
 This phase is parsing/extraction only -- no gap analysis, visibility
