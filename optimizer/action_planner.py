@@ -82,6 +82,8 @@ _AREA = {
     GapCategory.CITATION: "citation",
     GapCategory.STRUCTURED_DATA: "structured_data",
     GapCategory.COMPETITOR_CONTENT: "competitor_content",
+    GapCategory.CRAWLER_ACCESS: "crawler_access",
+    GapCategory.ON_PAGE_BASICS: "on_page_basics",
 }
 
 # Priority tiers.  CITATION and COMPETITOR_CONTENT gaps are the ones most
@@ -96,6 +98,8 @@ _PRIORITY = {
     GapCategory.EVIDENCE: Priority.MEDIUM,
     GapCategory.STRUCTURED_DATA: Priority.MEDIUM,
     GapCategory.CONTENT: Priority.LOW,
+    GapCategory.CRAWLER_ACCESS: Priority.HIGH,
+    GapCategory.ON_PAGE_BASICS: Priority.MEDIUM,
 }
 _PRIORITY_RANK = {Priority.HIGH: 0, Priority.MEDIUM: 1, Priority.LOW: 2}
 
@@ -109,6 +113,8 @@ _IMPACT = {
     GapCategory.EVIDENCE: ImpactLevel.MEDIUM,
     GapCategory.STRUCTURED_DATA: ImpactLevel.MEDIUM,
     GapCategory.CONTENT: ImpactLevel.LOW,
+    GapCategory.CRAWLER_ACCESS: ImpactLevel.HIGH,
+    GapCategory.ON_PAGE_BASICS: ImpactLevel.MEDIUM,
 }
 
 _NO_GUARANTEE = (

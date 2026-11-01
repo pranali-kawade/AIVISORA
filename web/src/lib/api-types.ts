@@ -99,7 +99,7 @@ export interface components {
     schemas: {
         /**
          * AuditRequest
-         * @description The same inputs ``app.py`` already collects, as a request body.
+         * @description The audit inputs the Next.js frontend's form collects, as a request body.
          */
         AuditRequest: {
             /** Target Brand */
@@ -119,6 +119,16 @@ export interface components {
              * @default 8
              */
             prompt_count: number;
+            /**
+             * Use Openai
+             * @default true
+             */
+            use_openai: boolean;
+            /**
+             * Use Anthropic
+             * @default true
+             */
+            use_anthropic: boolean;
             /**
              * Use Gemini
              * @default true
@@ -188,7 +198,7 @@ export interface components {
          * GapCategory
          * @enum {string}
          */
-        GapCategory: "CONTENT_GAP" | "PRODUCT_INFORMATION_GAP" | "FAQ_GAP" | "EVIDENCE_GAP" | "CITATION_GAP" | "STRUCTURED_DATA_GAP" | "COMPETITOR_CONTENT_GAP";
+        GapCategory: "CONTENT_GAP" | "PRODUCT_INFORMATION_GAP" | "FAQ_GAP" | "EVIDENCE_GAP" | "CITATION_GAP" | "STRUCTURED_DATA_GAP" | "COMPETITOR_CONTENT_GAP" | "CRAWLER_ACCESS_GAP" | "ON_PAGE_BASICS_GAP";
         /**
          * GapStatus
          * @enum {string}
