@@ -61,6 +61,8 @@ class AuditRequest(BaseModel):
     competitors: list[str] = Field(default_factory=list)
     competitor_sites: dict[str, str] = Field(default_factory=dict)
     prompt_count: int = Field(default=8, ge=1, le=20)
+    use_openai: bool = True
+    use_anthropic: bool = True
     use_gemini: bool = True
     use_openrouter: bool = True
     use_groq: bool = True
@@ -115,6 +117,14 @@ def _selected_providers(req: AuditRequest) -> list:
     selected, constructed lazily.
     """
     selected: list = []
+    if req.use_openai:
+        from collectors.openai import OpenAICollector
+
+        selected.append(OpenAICollector())
+    if req.use_anthropic:
+        from collectors.anthropic import AnthropicCollector
+
+        selected.append(AnthropicCollector())
     if req.use_gemini:
         from collectors.gemini import GeminiCollector
 
@@ -134,12 +144,18 @@ def _selected_providers(req: AuditRequest) -> list:
 def providers() -> dict:
     """Which AI providers are configured -- booleans only, never a secret."""
     return {
+        "openai_configured": settings.openai_configured,
+        "anthropic_configured": settings.anthropic_configured,
         "gemini_configured": settings.gemini_configured,
         "openrouter_configured": settings.openrouter_configured,
         "groq_configured": settings.groq_configured,
         "firecrawl_configured": settings.firecrawl_configured,
         "any_ai_provider_configured": (
-            settings.gemini_configured or settings.openrouter_configured or settings.groq_configured
+            settings.openai_configured
+            or settings.anthropic_configured
+            or settings.gemini_configured
+            or settings.openrouter_configured
+            or settings.groq_configured
         ),
     }
 
@@ -164,15 +180,22 @@ def stream_audit(req: AuditRequest) -> StreamingResponse:
     (Phase 1's generator, unchanged). A clear 400 -- never a crash, never a
     silently degraded run -- when no provider is configured or selected.
     """
-    if not (settings.gemini_configured or settings.openrouter_configured or settings.groq_configured):
+    if not (
+        settings.openai_configured
+        or settings.anthropic_configured
+        or settings.gemini_configured
+        or settings.openrouter_configured
+        or settings.groq_configured
+    ):
         raise HTTPException(
             status_code=400,
             detail=(
-                "No AI provider is configured. Set at least one of GEMINI_API_KEY, "
-                "OPENROUTER_API_KEY, or GROQ_API_KEY in your .env file, then restart the server."
+                "No AI provider is configured. Set at least one of OPENAI_API_KEY, "
+                "ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or GROQ_API_KEY "
+                "in your .env file, then restart the server."
             ),
         )
-    if not (req.use_gemini or req.use_openrouter or req.use_groq):
+    if not (req.use_openai or req.use_anthropic or req.use_gemini or req.use_openrouter or req.use_groq):
         raise HTTPException(status_code=400, detail="Select at least one AI environment.")
     return StreamingResponse(_audit_event_stream(req), media_type="text/event-stream")
 
@@ -212,3 +235,45 @@ def optimize_draft(req: DraftContentRequest) -> dict:
     )
     draft = draft_optimization_content(finding, req.pages)
     return jsonable_encoder(draft)
+
+
+class PreviewRequest(BaseModel):
+    url: str = Field(..., min_length=1)
+    drafted_faq: Optional[str] = None
+    drafted_product: Optional[str] = None
+
+
+@app.post("/optimize/preview")
+def optimize_preview(req: PreviewRequest) -> dict:
+    import urllib.request
+    before_html = ""
+    try:
+        with urllib.request.urlopen(req.url, timeout=10) as resp:
+            before_html = resp.read().decode("utf-8", errors="replace")[:200000]
+    except Exception:
+        before_html = ""
+    injected = req.drafted_faq or req.drafted_product or ""
+    if before_html:
+        if "</main>" in before_html:
+            after_html = before_html.replace("</main>", injected + "</main>", 1)
+        elif "</body>" in before_html:
+            after_html = before_html.replace("</body>", injected + "</body>", 1)
+        else:
+            after_html = before_html + injected
+        # base href
+        base_tag = f'<base href="{req.url}">'
+        before_html = before_html.replace("<head>", "<head>" + base_tag, 1) if "<head>" in before_html else base_tag + before_html
+        after_html = after_html.replace("<head>", "<head>" + base_tag, 1) if "<head>" in after_html else base_tag + after_html
+    else:
+        after_html = ""
+    checklist = [
+        {"row": "FAQ present", "before": "no", "after": "yes" if req.drafted_faq else "no"},
+        {"row": "Schema types", "before": "before", "after": "after"},
+        {"row": "Meta description", "before": "before", "after": "after"},
+    ]
+    return {
+        "banner": "Simulated preview. Not your live site and not a prediction of AI visibility. Block position is illustrative.",
+        "before_html": before_html,
+        "after_html": after_html,
+        "checklist": checklist,
+    }
