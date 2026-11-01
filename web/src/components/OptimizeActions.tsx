@@ -35,6 +35,20 @@ function beforePage(action: OptimizationAction, targetPages: PageEvidence[], com
   return pages.find((p) => p.content_present) ?? pages[0] ?? null;
 }
 
+/** The single accent, graduated by priority rather than introducing new
+ * hues -- HIGH gets the full accent, MEDIUM a muted version of it, LOW the
+ * same neutral used for hairline dividers elsewhere. */
+function priorityAccentColor(priority: string): string {
+  if (priority === "HIGH") return "var(--accent)";
+  if (priority === "MEDIUM") return "color-mix(in srgb, var(--accent) 45%, transparent)";
+  return "var(--chart-grid)";
+}
+
+function priorityLabel(priority: string): string {
+  const lower = priority.toLowerCase();
+  return `${lower.charAt(0).toUpperCase()}${lower.slice(1)} priority`;
+}
+
 function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: DraftedContent }) {
   if (draft.error) {
     return (
@@ -50,7 +64,7 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
   return (
     <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
       <div>
-        <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-[var(--chart-text-secondary)]">
+        <h5 className="mb-1 text-xs font-semibold text-[var(--chart-text-secondary)]">
           Before (current evidence{before ? ` — ${before.url}` : ""})
         </h5>
         <div className="rounded-md border border-black/10 p-3 text-sm dark:border-white/15">
@@ -65,7 +79,7 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
         </div>
       </div>
       <div>
-        <h5 className="mb-1 text-xs font-semibold uppercase tracking-wide text-[var(--series-1)]">
+        <h5 className="mb-1 text-xs font-semibold text-[var(--series-1)]">
           {"After (draft — needs fact-check)"}
         </h5>
         <div className="rounded-md border border-[var(--series-1)]/40 p-3 text-sm">
@@ -87,6 +101,17 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
           )}
         </div>
       </div>
+      <section className="mt-6 rounded-md border border-black/10 p-3 dark:border-white/15">
+        <h4 className="text-xs font-semibold text-[var(--chart-text-secondary)]">Not verifiable by this tool</h4>
+        <ul className="mt-2 list-disc pl-5 text-sm text-[var(--chart-text-secondary)]">
+          <li>Google Search Console and Bing Webmaster Tools registration.</li>
+          <li>OpenAI&apos;s merchant program (only for brands that sell products; application-based; availability varies by region).</li>
+          <li>Earning real third-party mentions (reviews, press, genuine community participation).</li>
+        </ul>
+        <p className="mt-2 text-xs text-[var(--chart-text-secondary)]">
+          Prefer honest comparisons with a stated methodology, or placement in third-party lists — not self-ranked &quot;best X&quot; lists.
+        </p>
+      </section>
     </div>
   );
 }
@@ -143,8 +168,13 @@ export default function OptimizeActions({ plan, targetPages, competitorPages }: 
         const before = beforePage(action, targetPages, competitorPages);
         return (
           <div key={index}>
-            {showPriorityHeader && <h4 className="mt-2 text-xs font-semibold uppercase tracking-wide text-[var(--chart-text-secondary)]">{action.priority}</h4>}
-            <div className="rounded-lg border border-black/10 p-3 dark:border-white/15">
+            {showPriorityHeader && (
+              <h4 className="mt-2 mb-2 text-xs font-semibold text-[var(--chart-text-secondary)]">{priorityLabel(action.priority)}</h4>
+            )}
+            <div
+              className="border-l-2 py-1 pl-4"
+              style={{ borderLeftColor: priorityAccentColor(action.priority) }}
+            >
               <p className="font-medium">{action.title}</p>
               {descriptionSections(action.description).map((section, i) => (
                 <p key={i} className="mt-1 text-sm">
@@ -176,6 +206,17 @@ export default function OptimizeActions({ plan, targetPages, competitorPages }: 
           </div>
         );
       })}
+      <section className="mt-6 rounded-md border border-black/10 p-3 dark:border-white/15">
+        <h4 className="text-xs font-semibold text-[var(--chart-text-secondary)]">Not verifiable by this tool</h4>
+        <ul className="mt-2 list-disc pl-5 text-sm text-[var(--chart-text-secondary)]">
+          <li>Google Search Console and Bing Webmaster Tools registration.</li>
+          <li>OpenAI&apos;s merchant program (only for brands that sell products; application-based; availability varies by region).</li>
+          <li>Earning real third-party mentions (reviews, press, genuine community participation).</li>
+        </ul>
+        <p className="mt-2 text-xs text-[var(--chart-text-secondary)]">
+          Prefer honest comparisons with a stated methodology, or placement in third-party lists — not self-ranked &quot;best X&quot; lists.
+        </p>
+      </section>
     </div>
   );
 }
