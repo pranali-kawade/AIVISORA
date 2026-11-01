@@ -260,3 +260,45 @@ def analyze_attribution(
         citation_unavailable_count=sum(1 for p in usable if p.citation_state is CitationState.UNAVAILABLE),
         cited_competitor_brands=_dedup(b for p in usable for b in p.cited_competitor_brands),
     )
+
+
+@dataclass(frozen=True)
+class CitedDomain:
+    domain: str
+    classification: str  # owned / competitor / third_party
+    count: int
+    sources: tuple[str, ...]
+
+
+def aggregate_cited_domains(
+    responses: Iterable[Union[AIResponse, ResponseRecord]],
+    *,
+    target_website: Optional[str] = None,
+    competitor_sites: Optional[Mapping[str, str]] = None,
+) -> tuple[CitedDomain, ...]:
+    """Aggregate cited domains across all responses, classify each."""
+    target_domain = _domain_of(target_website)
+    comp_map = {brand: _domain_of(url) for brand, url in (competitor_sites or {}).items()}
+    counts: dict[str, int] = {}
+    sources: dict[str, set[str]] = {}
+    for record in (_as_record(r) for r in responses):
+        resp = record.response
+        if not response_is_usable(resp):
+            continue
+        for c in getattr(resp, "citations", None) or []:
+            d = _domain_of(getattr(c, "url", None) or getattr(c, "domain", None))
+            if not d:
+                continue
+            counts[d] = counts.get(d, 0) + 1
+            sources.setdefault(d, set()).add(str(getattr(resp, "source_type", "")))
+    out = []
+    for d, n in counts.items():
+        if target_domain and _same_domain(d, target_domain):
+            cls = "owned"
+        elif any(_same_domain(d, cd) for cd in comp_map.values() if cd):
+            cls = "competitor"
+        else:
+            cls = "third_party"
+        out.append(CitedDomain(domain=d, classification=cls, count=n, sources=tuple(sorted(sources[d]))))
+    out.sort(key=lambda x: (-x.count, x.domain))
+    return tuple(out)
