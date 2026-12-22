@@ -1,7 +1,7 @@
 """Provider-agnostic collector interface.
 
 This module defines the contract that every future AI response collector
-(Gemini, OpenRouter, Google AIO observed-data replay, mock, etc.) must
+(Gemini, OpenRouter, Google AIO observed-data replay, etc.) must
 follow. It intentionally contains no network calls, no HTTP client, and
 no provider-specific logic -- those belong in dedicated collector modules
 implemented in a later phase.

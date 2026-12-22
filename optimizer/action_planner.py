@@ -117,6 +117,19 @@ _IMPACT = {
     GapCategory.ON_PAGE_BASICS: ImpactLevel.MEDIUM,
 }
 
+_GUIDANCE = {
+    GapCategory.CONTENT: ("Cover recurring buyer questions", "Add concise answers and concrete examples to the relevant product or guide page. Confirm each topic fits the product before publishing."),
+    GapCategory.PRODUCT_INFORMATION: ("Clarify what the product offers", "On the product page, document supported use cases, features, prerequisites and limits using verifiable product information."),
+    GapCategory.FAQ: ("Answer common buyer questions", "Add answers based on actual support and sales questions to the existing informational or help page."),
+    GapCategory.EVIDENCE: ("Support product claims with evidence", "Add documentation, examples or attributable results beside claims on the relevant page."),
+    GapCategory.CITATION: ("Review the pages cited for these prompts", "Inspect the cited pages and the equivalent pages on your site. Add missing, verified facts or clearer documentation where the prompts reveal an information gap."),
+    GapCategory.STRUCTURED_DATA: ("Validate structured data", "Check markup against the visible content and add applicable schema types with accurate values."),
+    GapCategory.COMPETITOR_CONTENT: ("Review the competitor's evidence advantage", "Compare the cited or crawled competitor page with the corresponding page on your site. Document equivalent capabilities if verified, including setup steps and limitations."),
+    GapCategory.CRAWLER_ACCESS: ("Review search crawler access", "Check the intended search crawler's robots directives and access logs for the page."),
+    GapCategory.ON_PAGE_BASICS: ("Improve page titles and descriptions", "Give each relevant page a distinct title and a concise description that matches its visible content."),
+}
+
+
 _NO_GUARANTEE = (
     " It does not guarantee any change in AI ranking, recommendation, citation, or visibility."
 )
@@ -199,6 +212,7 @@ def _optimization_action(
     observed_terms: tuple[str, ...] = (),
     product_status=None,
     faq_status=None,
+    enrich: bool = True,
 ) -> OptimizationAction:
     """Turn one OBSERVED finding into a concrete action. The narrative
     (title/description/reason) is drafted by the LLM failover helper,
@@ -206,25 +220,24 @@ def _optimization_action(
     area, and category stay the deterministic Python lookups below, and the
     "no guarantee" disclaimer is appended here in Python, never left to the
     model. On a total provider failure, the narrative degrades to a clearly
-    labelled placeholder rather than fabricated guidance.
+    labelled deterministic action.
     """
     from collectors.failover import generate_structured
 
     category = finding.category
     competitor = finding.competitor
 
-    content, error = generate_structured(
-        _action_prompt(finding, observed_terms=observed_terms, product_status=product_status, faq_status=faq_status),
-        model=_ActionContent,
-    )
-    if content is not None:
-        title = content.title
-        description = content.description
-        reason = f"{finding.summary} {content.reason}"
-    else:
-        title = f"Address the {category.value.replace('_', ' ').lower()}"
-        description = f"LLM-generated action guidance is unavailable ({error})."
-        reason = f"{finding.summary} (LLM-generated elaboration unavailable: {error})"
+    title, description = _GUIDANCE[category]
+    reason = finding.summary
+    if enrich:
+        content, _ = generate_structured(
+            _action_prompt(finding, observed_terms=observed_terms, product_status=product_status, faq_status=faq_status),
+            model=_ActionContent,
+        )
+        if content is not None:
+            title = content.title
+            description = content.description
+            reason = f"{finding.summary} {content.reason}"
 
     return OptimizationAction(
         category=category,
@@ -259,7 +272,7 @@ def _evidence_collection_action(finding: GapFinding) -> OptimizationAction:
     )
 
 
-def plan_actions(report: GapReport, *, include_evidence_collection: bool = False) -> ActionPlan:
+def plan_actions(report: GapReport, *, include_evidence_collection: bool = False, enrich: bool = True) -> ActionPlan:
     """Build a prioritized :class:`ActionPlan` from a Phase 7 ``GapReport``.
 
     Only OBSERVED findings produce optimization actions. UNAVAILABLE findings
@@ -290,6 +303,7 @@ def plan_actions(report: GapReport, *, include_evidence_collection: bool = False
                 observed_terms=observed_terms,
                 product_status=product_status,
                 faq_status=faq_status,
+                enrich=enrich,
             )))
         elif finding.status is GapStatus.UNAVAILABLE and include_evidence_collection:
             built.append((index, _evidence_collection_action(finding)))

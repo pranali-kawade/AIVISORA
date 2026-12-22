@@ -325,6 +325,9 @@ def _evidence_gap(tgt_ok, tgt_terms, target_response_terms, target_mention_count
 
 
 def _citation_gap(attribution: AttributionSummary) -> GapFinding:
+    if not attribution.target_domain:
+        return GapFinding(GapCategory.CITATION, GapStatus.UNAVAILABLE,
+                          "Supply the target website to assess brand-domain citations.")
     usable = [p for p in attribution.responses if p.usable]
     if not usable:
         return GapFinding(GapCategory.CITATION, GapStatus.UNAVAILABLE,

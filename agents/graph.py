@@ -18,7 +18,6 @@ No routing, retries, loops, parallel branches, persistence, or checkpoints
 from __future__ import annotations
 
 import logging
-import urllib.request
 from typing import Iterator
 
 from pydantic import BaseModel, Field
@@ -107,12 +106,19 @@ def _bounded_followup_urls(pages: tuple, *, max_additional: int = _MAX_BOUNDED_F
 def _default_providers() -> list:
     """The real provider collectors -- constructed lazily so importing this
     module never pulls in a provider SDK, and tests that inject fakes never
-    touch them.
+    touch them. Each collector is independently a structured no-op when its
+    own API key is absent, so listing all of them here is safe even before
+    OpenAI/Anthropic keys are configured.
     """
+    from collectors.anthropic import AnthropicCollector
     from collectors.gemini import GeminiCollector
-    from collectors.openrouter import OpenRouterCollector
+    from collectors.openai import OpenAICollector
 
-    return [GeminiCollector(), OpenRouterCollector()]
+    return [
+        OpenAICollector(),
+        AnthropicCollector(),
+        GeminiCollector(),
+    ]
 
 
 def _direct_fetch(url: str) -> str | None:
@@ -120,15 +126,13 @@ def _direct_fetch(url: str) -> str | None:
     Returns the response body text, or ``None`` on any failure. No retries,
     no caching, no recursion -- one request only.
     """
-    request = urllib.request.Request(url, headers={"User-Agent": "AIVISORA/1.0 (+website-evidence)"})
+    from crawler.public_fetch import fetch_public_text
+
     try:
-        with urllib.request.urlopen(request, timeout=_DIRECT_FETCH_TIMEOUT) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            raw = response.read(_DIRECT_FETCH_MAX_BYTES)
-    except Exception as exc:  # noqa: - any transport/decode failure -> no evidence
-        _log.warning("direct HTTP GET failed for %s: %s: %s", url, type(exc).__name__, exc)
+        return fetch_public_text(url, timeout=_DIRECT_FETCH_TIMEOUT, max_bytes=_DIRECT_FETCH_MAX_BYTES).strip() or None
+    except (OSError, ValueError, LookupError) as exc:
+        _log.warning("Direct website fetch failed: %s", type(exc).__name__)
         return None
-    return raw.decode(charset, errors="replace").strip() or None
 
 
 def _default_acquire(url: str) -> tuple:
@@ -150,6 +154,13 @@ def _default_acquire(url: str) -> tuple:
     from crawler.firecrawl import AcquiredPage, FirecrawlWebAcquirer
     from crawler.parser import parse_page, parse_result
 
+    from crawler.public_fetch import public_destination
+
+    try:
+        public_destination(url)
+    except (OSError, ValueError):
+        return ()
+
     acquirer = FirecrawlWebAcquirer()
     result = acquirer.crawl(url)
     if result.ok and result.pages:
@@ -157,6 +168,10 @@ def _default_acquire(url: str) -> tuple:
         followup_urls = _bounded_followup_urls(pages)
         extra_evidence = []
         for followup_url in followup_urls:
+            try:
+                public_destination(followup_url)
+            except (OSError, ValueError):
+                continue
             evidence = parse_page(acquirer.scrape(followup_url))
             if evidence.content_present:
                 extra_evidence.append(evidence)
@@ -200,7 +215,7 @@ def _ingest_aio(observations) -> list:
 
 
 def run_pipeline(
-    state: PipelineState, *, providers=_UNSET, acquire=_UNSET, aio_observations=None
+    state: PipelineState, *, providers=_UNSET, acquire=_UNSET, aio_observations=None, collection_progress=False
 ) -> Iterator[dict]:
     """Run the end-to-end pipeline, yielding a progress event after each
     stage: ``{"stage": <name>, "state": <running PipelineState>}``.
@@ -216,18 +231,32 @@ def run_pipeline(
     if aio_observations is not None:
         working["ai_responses"] = list(working.get("ai_responses", [])) + _ingest_aio(aio_observations)
 
+    from crawler.help_search import find_help_page
+
     config = {
         "configurable": {
             "providers": _default_providers() if providers is _UNSET else providers,
             "acquire": _default_acquire if acquire is _UNSET else acquire,
+            "find_help_page": find_help_page if acquire is _UNSET else None,
         }
     }
 
     working.update(nodes.generate_prompts_node(working, config))
     yield {"stage": "generate_prompts", "state": working}
 
-    working.update(nodes.collect_ai_responses(working, config))
+    if collection_progress:
+        responses = list(working.get("ai_responses", []))
+        expected = len(config["configurable"]["providers"]) * len(working.get("prompts", []))
+        for index, response in enumerate(nodes.iter_ai_responses(working, config), 1):
+            responses.append(response)
+            yield {"stage": "collection_progress", "collected": index, "expected": expected}
+        working["ai_responses"] = responses
+    else:
+        working.update(nodes.collect_ai_responses(working, config))
     yield {"stage": "collect_ai_responses", "state": working}
+
+    working.update(nodes.identify_competitors(working))
+    yield {"stage": "identify_competitors", "state": working}
 
     working.update(nodes.analyze_responses(working))
     yield {"stage": "analyze_responses", "state": working}

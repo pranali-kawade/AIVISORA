@@ -50,9 +50,9 @@ FIRECRAWL_CRAWL_STATUS_URL = "https://api.firecrawl.dev/v2/crawl/{job_id}"
 FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape"
 
 # Conservative defaults -- safe for the Firecrawl free allocation.
-DEFAULT_LIMIT = 20
+DEFAULT_LIMIT = 5
 DEFAULT_TIMEOUT = 60.0
-DEFAULT_POLL_INTERVAL = 3.0
+DEFAULT_POLL_INTERVAL = 5.0
 DEFAULT_MAX_WAIT = 90.0
 
 _FIRECRAWL_TOKEN = re.compile(r"fc-[A-Za-z0-9_\-]+")
@@ -151,7 +151,12 @@ class FirecrawlWebAcquirer:
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
         # 1. Start the crawl job. Exactly one request, no retry.
-        payload = {"url": url, "limit": self._limit, "scrapeOptions": {"formats": ["markdown"]}}
+        payload = {
+            "url": url,
+            "limit": self._limit,
+            "maxConcurrency": 2,
+            "scrapeOptions": {"formats": ["markdown"]},
+        }
         try:
             status, body = _perform_request(FIRECRAWL_CRAWL_URL, payload, headers, self._timeout)
         except Exception as exc:  # noqa: BLE001 - translate every transport failure

@@ -1,6 +1,6 @@
 import urllib.robotparser
 from urllib.parse import urlparse
-import urllib.request
+from crawler.public_fetch import fetch_public_text
 
 
 TRAINING_BOTS = ("GPTBot", "ClaudeBot", "Google-Extended", "CCBot")
@@ -13,11 +13,8 @@ def check_crawler_access(url, timeout=10):
     robots_url = origin + "/robots.txt"
     rp = urllib.robotparser.RobotFileParser()
     try:
-        with urllib.request.urlopen(robots_url, timeout=timeout) as resp:
-            if resp.status == 404:
-                return {"status": "allowed", "robots_url": robots_url, "training": "allowed", "search": "allowed", "user_fetch": "may_ignore", "limitation": "A CDN or firewall can block bots even when robots.txt allows them; this check cannot see that."}
-            data = resp.read().decode("utf-8", errors="replace")
-            rp.parse(data.splitlines())
+        data = fetch_public_text(robots_url, timeout=timeout)
+        rp.parse(data.splitlines())
     except Exception:
         return {"status": "UNAVAILABLE", "robots_url": robots_url, "limitation": "A CDN or firewall can block bots even when robots.txt allows them; this check cannot see that."}
 

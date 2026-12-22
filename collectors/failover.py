@@ -1,22 +1,4 @@
-"""Shared LLM-content failover helper (Phase 3).
-
-The single call site every LLM-driven content feature (prompt generation,
-query fan-out, gap reasoning, action planning) goes through. It tries
-Gemini, then OpenRouter, then Groq -- exactly one request per provider, no
-retries within a provider, moving to the next provider only on failure --
-and returns a clean failure when all three fail.
-
-This introduces no new HTTP/provider code: it simply reuses the existing
-`GeminiCollector` / `OpenRouterCollector` / `GroqCollector` classes (each
-already does "one request, no retry" with structured, non-raising failure
-handling) by wrapping the content-generation prompt in a `PromptItem` and
-calling `.collect()`. No new response schema, no new network layer.
-
-`generate_structured` layers minimal JSON-parsing + Pydantic validation on
-top, since every call site needs "ask the LLM for JSON, validate it before
-trusting it" (CLAUDE.md section 6). Never fabricates data: a parsing or
-validation failure is reported as an error string, never silently coerced.
-"""
+"""Generate content with the first usable response from OpenAI, Anthropic, or Gemini."""
 
 from __future__ import annotations
 
@@ -24,7 +6,7 @@ import json
 import re
 from typing import Any, Optional, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from config import Settings, load_settings
 from schemas.models import PromptItem
@@ -41,30 +23,29 @@ def _strip_code_fence(text: str) -> str:
     return _CODE_FENCE_RE.sub("", text).strip()
 
 
-def generate_content(prompt_text: str, *, settings: Optional[Settings] = None) -> tuple[Optional[str], Optional[str]]:
-    """Try Gemini, then OpenRouter, then Groq for one piece of generated
-    text. Returns ``(text, None)`` on the first provider that succeeds, or
-    ``(None, combined_error)`` if all three fail or are unconfigured.
-    """
+def _responses(prompt_text: str, settings: Settings):
+    from collectors.anthropic import AnthropicCollector
     from collectors.gemini import GeminiCollector
-    from collectors.groq import GroqCollector
-    from collectors.openrouter import OpenRouterCollector
+    from collectors.openai import OpenAICollector
 
-    resolved_settings = settings if settings is not None else load_settings()
     item = PromptItem(prompt_id="content-generation", prompt=prompt_text)
-
-    errors: list[str] = []
-    for collector in (
-        GeminiCollector(resolved_settings),
-        OpenRouterCollector(resolved_settings),
-        GroqCollector(resolved_settings),
+    for configured, collector in (
+        (settings.openai_configured, OpenAICollector),
+        (settings.anthropic_configured, AnthropicCollector),
+        (settings.gemini_configured, GeminiCollector),
     ):
-        response = collector.collect(item)
-        if response.success and response.answer:
-            return response.answer, None
-        errors.append(f"{type(collector).__name__}: {response.error_message or 'unknown failure'}")
+        if configured:
+            yield collector.__name__, collector(settings).collect(item)
 
-    return None, "all LLM providers failed: " + "; ".join(errors)
+
+def generate_content(prompt_text: str, *, settings: Optional[Settings] = None) -> tuple[Optional[str], Optional[str]]:
+    """Return the first usable text response from configured providers."""
+    errors = []
+    for provider, response in _responses(prompt_text, settings or load_settings()):
+        if response.success and response.answer and response.answer.strip():
+            return response.answer, None
+        errors.append(f"{provider}: {response.error_message or 'empty response'}")
+    return None, "; ".join(errors) or "No content-generation provider is configured."
 
 
 def generate_structured(
@@ -74,31 +55,21 @@ def generate_structured(
     as_list: bool = False,
     settings: Optional[Settings] = None,
 ) -> tuple[Optional[Any], Optional[str]]:
-    """``generate_content`` followed by JSON parsing + Pydantic validation.
-
-    Returns ``(validated, None)`` on success -- a ``list[model]`` when
-    ``as_list`` is True, otherwise a single ``model`` instance. Returns
-    ``(None, error_message)`` on any failure: no provider produced text, the
-    text was not valid JSON, the JSON was not the expected shape, or an item
-    failed Pydantic validation. Never returns partially-validated data.
-    """
-    text, error = generate_content(prompt_text, settings=settings)
-    if text is None:
-        return None, error
-
-    cleaned = _strip_code_fence(text)
-    try:
-        data = json.loads(cleaned)
-    except (ValueError, TypeError) as exc:
-        return None, f"LLM output was not valid JSON: {exc}"
-
-    try:
-        if as_list:
-            if not isinstance(data, list):
-                return None, "expected a JSON array from the LLM"
-            return [model.model_validate(entry) for entry in data], None
-        if not isinstance(data, dict):
-            return None, "expected a JSON object from the LLM"
-        return model.model_validate(data), None
-    except ValidationError as exc:
-        return None, f"LLM output failed schema validation: {exc}"
+    """Try the next configured provider when output fails JSON or schema validation."""
+    errors = []
+    for provider, response in _responses(prompt_text, settings or load_settings()):
+        if not response.success or not response.answer:
+            errors.append(f"{provider}: {response.error_message or 'empty response'}")
+            continue
+        try:
+            data = json.loads(_strip_code_fence(response.answer))
+            if as_list:
+                if not isinstance(data, list) or not data:
+                    raise ValueError("expected a nonempty JSON array")
+                return [model.model_validate(entry) for entry in data], None
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+            return model.model_validate(data), None
+        except (ValueError, TypeError):
+            errors.append(f"{provider}: output did not match the expected JSON schema")
+    return None, "; ".join(errors) or "No content-generation provider is configured."

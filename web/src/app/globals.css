@@ -1,52 +1,306 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light dark;
+  --petrol: #102f35;
+  --paper: #f4f5e9;
+  --leaf: #dbeee3;
+  --editorial-serif: Georgia, serif;
+  --site-gutter: clamp(1.2rem, 6vw, 5rem);
+  --canvas: #deeee7;
+  --apricot: #ffab76;
+  --sea-green: #71c7b2;
+  --muted-ink: color-mix(in srgb, var(--petrol) 78%, var(--canvas));
+  --rule: color-mix(in srgb, var(--petrol) 40%, var(--canvas));
+  --accent-ink: color-mix(in srgb, var(--petrol) 48%, var(--sea-green));
+  --background: light-dark(var(--paper), var(--petrol));
+  --foreground: light-dark(var(--petrol), var(--canvas));
+  --accent: light-dark(var(--accent-ink), var(--apricot));
+  --workspace-border: var(--rule);
+  --workspace-muted: light-dark(var(--muted-ink), var(--canvas));
+  --workspace-tint: light-dark(var(--leaf), #234b4d);
+  --workspace-hover: light-dark(color-mix(in srgb, var(--canvas) 85%, var(--petrol)), color-mix(in srgb, var(--petrol) 85%, var(--canvas)));
+  --workspace-surface: light-dark(var(--paper), #163a3f);
+  --chart-text-secondary: var(--workspace-muted);
+  --chart-grid: var(--workspace-border);
+  --series-1: light-dark(#315d79, #83b6d6);
+  --series-2: light-dark(var(--sea-green), #ed9a7c);
+  --series-3: light-dark(#287969, #70baa7);
+  --series-4: light-dark(#9c730f, #dbb454);
+  --series-5: light-dark(var(--accent-ink), #df9194);
+  --series-6: light-dark(#48632d, #a0bd7e);
+  --series-7: light-dark(#53636e, var(--rule));
+  --series-8: light-dark(#a52423, #ef7670);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-/* Categorical chart palette (dataviz skill default, unmodified order --
-   the ordering itself is the CVD-safety mechanism, so slots are assigned
-   by fixed entity order, never re-sorted by value). */
-:root {
-  --series-1: #2a78d6; /* blue */
-  --series-2: #eb6834; /* orange */
-  --series-3: #1baf7a; /* aqua */
-  --series-4: #eda100; /* yellow */
-  --series-5: #e87ba4; /* magenta */
-  --series-6: #008300; /* green */
-  --series-7: #4a3aa7; /* violet */
-  --series-8: #e34948; /* red */
-  --chart-text-secondary: #52514e;
-  --chart-grid: #d8d7d0;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-    --series-1: #3987e5;
-    --series-2: #d95926;
-    --series-3: #199e70;
-    --series-4: #c98500;
-    --series-5: #d55181;
-    --series-6: #008300;
-    --series-7: #9085e9;
-    --series-8: #e66767;
-    --chart-text-secondary: #c3c2b7;
-    --chart-grid: #33322f;
-  }
+  --color-accent: var(--accent);
+  --font-sans: system-ui, sans-serif;
+  --font-mono: ui-monospace, monospace;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+}
+
+.workspace {
+  min-height: 100vh;
+}
+
+.workspace > header { border-color: var(--foreground); }
+
+.workspace-content {
+  width: min(calc(100% - 2 * var(--site-gutter)), 78rem);
+  margin-inline: auto;
+}
+
+.workspace-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding-block: 1.5rem 4rem;
+}
+
+.workspace-settings,
+.report-metric {
+  border: 1px solid var(--workspace-border);
+  background: var(--workspace-surface);
+}
+
+.workspace-settings { padding: 0.85rem 1.125rem; }
+
+.workspace-settings > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--workspace-muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.report-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 1.5rem;
+  padding: clamp(1.4rem, 4vw, 2.75rem);
+  border-bottom: 0.3rem solid var(--sea-green);
+  background: var(--petrol);
+  color: var(--canvas);
+}
+
+.report-kicker {
+  font-family: ui-monospace, monospace;
+  color: var(--apricot);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.report-title {
+  margin-block: 0.25rem 0.5rem;
+  font-size: clamp(2rem, 5vw, 3.625rem);
+  font-family: var(--editorial-serif);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.05em;
+  overflow-wrap: anywhere;
+}
+
+.report-context {
+  color: var(--canvas);
+  font-size: 0.875rem;
+}
+
+.workspace-primary,
+.workspace-secondary {
+  cursor: pointer;
+  border: 1px solid currentColor;
+  padding: 0.65rem 0.95rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.workspace-primary { background: var(--apricot); color: var(--petrol); }
+.workspace-primary:hover { background: var(--canvas); }
+.workspace-primary:disabled { cursor: default; opacity: 0.65; }
+
+.workspace-secondary {
+  border: 1px solid var(--workspace-border);
+  background: var(--workspace-surface);
+  color: var(--accent);
+}
+
+.workspace-secondary:hover { background: var(--workspace-tint); }
+
+.audit-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--workspace-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.audit-status::before {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.audit-status[data-status="completed"] { color: light-dark(#2b6d51, #92d5b4); }
+.audit-status[data-status="failed"] { color: var(--accent); }
+
+.report-nav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  border-block: 1px solid var(--workspace-border);
+  background: var(--workspace-surface);
+}
+
+.report-tab {
+  cursor: pointer;
+  border-block-end: 3px solid transparent;
+  padding: 0.75rem 0.6rem;
+  color: var(--workspace-muted);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.report-tab:hover { background: var(--workspace-hover); }
+
+.report-tab[aria-pressed="true"] {
+  border-block-end-color: var(--apricot);
+  background: var(--workspace-tint);
+  color: var(--foreground);
+}
+
+.report-panel {
+  border: 1px solid var(--workspace-border);
+  background: var(--workspace-surface);
+}
+
+.report-panel > h3, .report-action > h3 {
+  font-family: var(--editorial-serif);
+  font-size: 1.45rem;
+  font-weight: 400;
+  letter-spacing: -0.025em;
+}
+
+.report-quote {
+  border-inline-start: 0.25rem solid var(--apricot);
+  background: var(--workspace-surface);
+}
+
+.report-metric {
+  padding: 1.15rem 1.3rem;
+  border-top: 0.2rem solid var(--sea-green);
+}
+
+.report-next,
+.report-action {
+  border: 1px solid var(--workspace-border);
+  border-inline-start: 4px solid var(--apricot);
+  background: var(--workspace-tint);
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+}
+
+.report-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.workspace :is(button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.report-hero button:focus-visible { outline-color: var(--apricot); }
+
+@media (max-width: 34rem) {
+  .workspace-content { gap: 1rem; }
+}
+
+.report-visual-label {
+  font: 650 0.75rem/1.4 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.report-signal {
+  display: inline-block;
+  padding: 0.25rem 0.45rem;
+  background: var(--workspace-hover);
+  font-size: 0.75rem;
+}
+
+.report-signal[data-visible="true"] {
+  background: var(--sea-green);
+  color: var(--petrol);
+}
+
+.report-domain-bar {
+  height: 0.45rem;
+  margin-top: 0.4rem;
+  background: var(--workspace-tint);
+}
+
+.report-domain-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--sea-green);
+}
+
+.report-matrix-cell {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  background: var(--workspace-tint);
+}
+
+.report-matrix-cell:hover { text-decoration: underline; }
+.report-matrix-cell > span { font-size: 0.75rem; }
+
+.workspace-settings > summary {
+  display: list-item;
+  width: auto;
+  padding-block: 0.25rem;
+}
+
+.workspace-settings > summary span {
+  margin-inline-start: 0.75rem;
+  font-weight: 400;
+}
+
+.report-hero {
+  background-image: linear-gradient(115deg, transparent 72%, #1a4347 72%);
+}
+
+.report-view-intro {
+  color: var(--workspace-muted);
+  font-family: var(--editorial-serif);
+  font-size: clamp(1.35rem, 3vw, 2rem);
+  line-height: 1.15;
+}
+
+.report-disclosure > summary {
+  cursor: pointer;
+  padding: 0.9rem 1rem;
+  font-weight: 650;
+}
+
+.report-disclosure > section { border-inline: 0; border-bottom: 0; }
+
+@media (max-width: 34rem) {
+  .workspace-settings > summary span { display: block; margin-inline-start: 0; }
 }

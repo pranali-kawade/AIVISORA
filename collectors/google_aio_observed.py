@@ -382,6 +382,7 @@ def _to_response(obs: AIOObservation) -> tuple[AIResponse, str, str]:
         prompt=obs.query,
         answer=answer,
         citations=citations,
+        citations_known=raw_citations is not None,
         timestamp=obs.observed_at,
         success=True,
         error_message=None,

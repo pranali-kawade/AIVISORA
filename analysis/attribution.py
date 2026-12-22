@@ -87,6 +87,7 @@ class AttributionSummary:
     citation_none_count: int
     citation_unavailable_count: int
     cited_competitor_brands: tuple[str, ...]
+    target_domain: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +151,9 @@ def _citation_availability_known(record: ResponseRecord) -> bool:
         return True
     if record.citations_known is False:
         return False
-    return len(record.response.citations) > 0
+    if record.response.citations_known is not None:
+        return record.response.citations_known
+    return bool(record.response.citations)
 
 
 def _dedup(items: Iterable[str]) -> tuple[str, ...]:
@@ -247,6 +250,7 @@ def analyze_attribution(
     usable = [p for p in per if p.usable]
     return AttributionSummary(
         target_brand=target_brand,
+        target_domain=target_domain,
         competitors=competitors,
         total_responses=len(records),
         usable_responses=len(usable),

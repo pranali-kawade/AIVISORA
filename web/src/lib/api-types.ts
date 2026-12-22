@@ -33,13 +33,95 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Stream Audit
-         * @description Run one audit, streaming a progress event after each pipeline stage
-         *     (Phase 1's generator, unchanged). A clear 400 -- never a crash, never a
-         *     silently degraded run -- when no provider is configured or selected.
-         */
+        /** Stream Audit */
         post: operations["stream_audit_audits_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/benchmarks/noise": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Noise Benchmark */
+        get: operations["noise_benchmark_benchmarks_noise_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project List */
+        get: operations["project_list_projects_get"];
+        put?: never;
+        /** Create Project */
+        post: operations["create_project_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Detail */
+        get: operations["project_detail_projects__project_id__get"];
+        /** Update Project */
+        put: operations["update_project_projects__project_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Project */
+        post: operations["run_project_projects__project_id__runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Log Change */
+        post: operations["log_change_projects__project_id__changes_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -93,6 +175,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/optimize/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Optimize Preview */
+        post: operations["optimize_preview_optimize_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -120,6 +219,16 @@ export interface components {
              */
             prompt_count: number;
             /**
+             * Mode
+             * @default model
+             * @enum {string}
+             */
+            mode: "model" | "search" | "evidence";
+            /** Case Study */
+            case_study?: "noise" | null;
+            /** Country */
+            country?: string | null;
+            /**
              * Use Openai
              * @default true
              */
@@ -134,16 +243,13 @@ export interface components {
              * @default true
              */
             use_gemini: boolean;
-            /**
-             * Use Openrouter
-             * @default true
-             */
-            use_openrouter: boolean;
-            /**
-             * Use Groq
-             * @default true
-             */
-            use_groq: boolean;
+        };
+        /** ChangeInput */
+        ChangeInput: {
+            /** Action */
+            action: string;
+            /** Note */
+            note: string;
         };
         /**
          * DraftContentRequest
@@ -223,6 +329,59 @@ export interface components {
             /** H3 */
             h3?: string[];
         };
+        /** PreviewRequest */
+        PreviewRequest: {
+            /** Url */
+            url: string;
+            /** Drafted Faq */
+            drafted_faq?: string | null;
+            /** Drafted Product */
+            drafted_product?: string | null;
+        };
+        /** ProjectInput */
+        ProjectInput: {
+            /** Name */
+            name: string;
+            audit: components["schemas"]["AuditRequest"];
+            /** Prompts */
+            prompts: string[];
+            /** Question Sources */
+            question_sources?: {
+                [key: string]: components["schemas"]["QuestionProvenance"];
+            };
+            /**
+             * Weekly
+             * @default false
+             */
+            weekly: boolean;
+            /**
+             * Demo
+             * @default false
+             */
+            demo: boolean;
+        };
+        /** QuestionProvenance */
+        QuestionProvenance: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "search_result" | "published_question" | "brand_documentation" | "model_generated" | "manual";
+            /** Intent */
+            intent?: ("discovery" | "comparison" | "support") | null;
+            /** Url */
+            url?: string | null;
+            /**
+             * Origin
+             * @default
+             */
+            origin: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -300,6 +459,211 @@ export interface operations {
             };
         };
     };
+    noise_benchmark_benchmarks_noise_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInput"];
+                };
+            };
+        };
+    };
+    project_list_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    create_project_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_detail_projects__project_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project_projects__project_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_project_projects__project_id__runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    log_change_projects__project_id__changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     fan_out_fan_out_post: {
         parameters: {
             query?: never;
@@ -345,6 +709,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DraftContentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    optimize_preview_optimize_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
             };
         };
         responses: {

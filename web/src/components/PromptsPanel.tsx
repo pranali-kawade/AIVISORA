@@ -1,26 +1,50 @@
 "use client";
 
 import { useState } from "react";
+import { providerLabel } from "./TrackCharts";
 import { runFanOut } from "@/lib/api";
-import type { AIResponse, FanOutResult, PromptItem } from "@/lib/pipeline-types";
+import type { AIResponse, Citation, FanOutResult, PromptItem } from "@/lib/pipeline-types";
 
-function sourceLabel(sourceType: string): string {
-  const value = sourceType.toLowerCase();
-  if (value.includes("gemini")) return "Gemini";
-  if (value.includes("openrouter")) return "OpenRouter";
-  if (value.includes("groq")) return "Groq";
-  if (value.includes("aio") || value.includes("overview")) return "Google AI Overview — Observed Data";
-  if (value.includes("mock")) return "Mock";
-  return value.replace(/_/g, " ");
+function citationLabel(citation: Citation) {
+  return citation.title || citation.domain || citation.url || "Source";
+}
+
+export function AnswerText({ response }: { response: AIResponse }) {
+  if (!response.answer) return <p className="mt-2">{response.error_message || "No answer returned."}</p>;
+
+  const characters = Array.from(response.answer);
+  const inline = response.citations.filter((citation) =>
+    citation.url && typeof citation.end_index === "number" && citation.end_index > 0 && citation.end_index <= characters.length
+  ).sort((a, b) => a.end_index! - b.end_index!);
+  return (
+    <>
+      <p className="mt-2 whitespace-pre-wrap leading-relaxed">
+        {inline.map((citation, index) => {
+          const text = characters.slice(inline[index - 1]?.end_index ?? 0, citation.end_index!).join("");
+          return <span key={index}>{text} <a href={citation.url!} target="_blank" rel="noreferrer" className="font-medium text-accent underline">[{index + 1}]</a></span>;
+        })}
+        {characters.slice(inline.at(-1)?.end_index ?? 0).join("")}
+      </p>
+      {response.citations.length > 0 ? (
+        <ul className="mt-2 space-y-1 break-all">
+          {response.citations.map((citation, index) => <li key={index}>
+            {citation.url ? <a className="text-accent underline" href={citation.url} target="_blank" rel="noreferrer">{citationLabel(citation)}</a> : citationLabel(citation)}
+          </li>)}
+        </ul>
+      ) : <p className="mt-2 text-[var(--chart-text-secondary)]">{response.citations_known ? "No citations observed" : "Citation data unavailable"}</p>}
+    </>
+  );
 }
 
 interface PromptsPanelProps {
   prompts: PromptItem[];
   responses: AIResponse[];
   targetBrand: string;
+  brandedPromptIds: string[];
+  enableFanOut: boolean;
 }
 
-export default function PromptsPanel({ prompts, responses, targetBrand }: PromptsPanelProps) {
+export default function PromptsPanel({ prompts, responses, targetBrand, brandedPromptIds, enableFanOut }: PromptsPanelProps) {
   const [fanOut, setFanOut] = useState<Record<string, { loading: boolean; result?: FanOutResult; error?: string }>>({});
 
   if (prompts.length === 0) {
@@ -46,39 +70,48 @@ export default function PromptsPanel({ prompts, responses, targetBrand }: Prompt
   }
 
   return (
-    <ul className="flex flex-col gap-3">
+    <ul className="flex flex-col divide-y divide-black/10 dark:divide-white/10">
       {prompts.map((prompt) => {
         const promptResponses = responses.filter((r) => r.prompt_id === prompt.prompt_id);
         const state = fanOut[prompt.prompt_id];
         return (
-          <li key={prompt.prompt_id} className="rounded-lg border border-black/10 p-3 dark:border-white/15">
+          <li key={prompt.prompt_id} id={`prompt-${prompt.prompt_id}`} className="scroll-mt-4 py-3 first:pt-0 last:pb-0">
             <p className="text-sm font-medium">{prompt.prompt}</p>
-            {prompt.intent && <p className="text-xs text-[var(--chart-text-secondary)]">Intent: {prompt.intent}</p>}
+            <p className="text-xs text-[var(--chart-text-secondary)]">
+              {brandedPromptIds.includes(prompt.prompt_id) ? "Branded prompt" : "Discovery prompt"}
+              {prompt.intent && ` · ${prompt.intent}`}
+            </p>
 
             {promptResponses.length > 0 && (
               <ul className="mt-2 flex flex-col gap-1">
                 {promptResponses.map((response, i) => (
                   <li key={i} className="text-xs">
-                    <span className="font-medium">{sourceLabel(response.source_type)}: </span>
-                    <span className="text-[var(--chart-text-secondary)]">
-                      {(response.answer ?? response.error_message ?? "—").slice(0, 200)}
-                    </span>
+                    <details open={promptResponses.length === 1}>
+                      <summary className="cursor-pointer font-medium">
+                        {providerLabel(response.source_type)}{response.model_name && ` · ${response.model_name}`}
+                        {!response.success && " · No usable answer"}
+                      </summary>
+                      <p className="mt-1 text-[var(--chart-text-secondary)]">
+                        {new Date(response.timestamp).toLocaleString()}{response.country && ` · ${response.country}`}
+                      </p>
+                      <AnswerText response={response} />
+                    </details>
                   </li>
                 ))}
               </ul>
             )}
 
-            <button
+            {enableFanOut && <button
               onClick={() => handleFanOut(prompt)}
               disabled={state?.loading}
-              className="mt-2 rounded-md border border-[var(--series-1)] px-3 py-1 text-xs font-medium text-[var(--series-1)] disabled:opacity-50"
+              className="mt-2 border border-[var(--series-1)] px-3 py-1 text-xs font-medium text-[var(--series-1)] disabled:opacity-50"
             >
               {state?.loading ? "Running fan-out…" : "Run query fan-out (simulated, opt-in)"}
-            </button>
+            </button>}
 
             {state?.error && <p className="mt-1 text-xs text-red-600">{state.error}</p>}
             {state?.result && (
-              <div className="mt-2 rounded-md bg-black/5 p-2 text-xs dark:bg-white/10">
+              <div className="mt-2 bg-black/5 p-2 text-xs dark:bg-white/10">
                 <p className="font-medium text-amber-700 dark:text-amber-400">{state.result.label}</p>
                 <ul className="mt-1 list-inside list-disc">
                   {state.result.sub_queries.map((sq) => (
@@ -86,8 +119,11 @@ export default function PromptsPanel({ prompts, responses, targetBrand }: Prompt
                   ))}
                 </ul>
                 <p className="mt-1 text-[var(--chart-text-secondary)]">
-                  Fan-Out Coverage: {state.result.fan_out_coverage.rate !== null ? `${Math.round(state.result.fan_out_coverage.rate * 100)}%` : "N/A"} (
-                  {state.result.fan_out_coverage.numerator}/{state.result.fan_out_coverage.denominator} sub-queries mention {targetBrand})
+                  Fan-out coverage:{" "}
+                  <span className="font-mono">
+                    {state.result.fan_out_coverage.rate !== null ? `${Math.round(state.result.fan_out_coverage.rate * 100)}%` : "N/A"}
+                  </span>{" "}
+                  ({state.result.fan_out_coverage.numerator}/{state.result.fan_out_coverage.denominator} sub-queries mention {targetBrand})
                 </p>
               </div>
             )}

@@ -1,98 +1,82 @@
-# AEO Radar — AI Search Visibility Auditor
+# AiVisora
 
-A final-year project that evaluates how consistently a brand appears in
-AI-generated answers, calculates AI-search visibility metrics, analyzes a
-brand's website and competitor evidence to identify probable content/evidence
-gaps, and generates prioritized technical/content optimization actions.
+Audit how brands appear in AI answers, inspect the website evidence behind findings, and plan changes to verify in a follow-up run.
 
-## Concept: TRACK → DIAGNOSE → OPTIMIZE
+## System architecture
 
-- **TRACK** — measure AI-search visibility: brand mention rate, recommendation
-  rate, share of voice, average mention position, citation rate (where
-  available), competitor comparison, and cross-model visibility.
-- **DIAGNOSE** — compare AI responses against the target website and
-  competitor websites to surface *probable* content/evidence gaps (missing
-  topics, evidence, product information, FAQs, structured data). The system
-  never claims to know an AI model's private reasoning — findings are framed
-  as "probable gap", "observed pattern", or "evidence suggests".
-- **OPTIMIZE** — convert detected gaps into a prioritized, implementation-oriented
-  action plan. The system never guarantees that an action will cause an AI
-  system to rank or recommend a brand.
-
-## Current status: Phase 1 (Foundation & Scaffold)
-
-This repository currently contains **only** the foundational scaffold:
-project structure, configuration handling, core Pydantic schemas, a
-provider-agnostic collector interface, and a minimal Streamlit health-check
-page.
-
-**Live AI collectors (Gemini, OpenRouter), the website crawler, visibility
-analysis, gap/attribution detection, the LangGraph workflow, and the action
-optimizer are NOT implemented yet.** These arrive in later phases.
-
-## Zero-budget constraint
-
-This project is built to run without any paid API usage:
-
-- Gemini API — free tier only.
-- OpenRouter — free models only.
-- Local Python processing wherever possible.
-- Google AI Overview data — used only as explicitly observed/sample data,
-  never via a live/paid API, and never fabricated.
-
-Every collected AI response carries a `source_type` field
-(`live_gemini`, `openrouter_free`, `google_aio_observed`, or `mock`) so that
-live data, open/free-model data, and observed/sample data are never mixed
-silently.
-
-## High-level planned architecture
-
-```
-Streamlit UI
-  -> Prompt Generator
-  -> LangGraph workflow
-  -> AI Collectors (Gemini / OpenRouter / Google AIO observed)
-  -> Response Normalization
-  -> Visibility Analysis
-  -> Website Crawler
-  -> Gap / Attribution Analysis
-  -> Action Optimizer
-  -> Pydantic Validation
-  -> Dashboard
+```mermaid
+flowchart TD
+    UI[Next.js workspace] -->|POST /audits/stream or /projects/:id/runs| API[FastAPI: select configured collectors]
+    API --> P[Prepare saved or generated buyer questions]
+    P --> E[Site evidence: Firecrawl, model synthesis, verified citations]
+    P --> M[Model recall: enabled OpenAI, Claude, and/or Gemini collectors]
+    P --> S[OpenAI web search: direct OpenAI key]
+    E --> A[Identify competitors, analyze answers, measure visibility, gather site evidence, diagnose and plan actions]
+    M --> A
+    S --> A
+    A --> R[FastAPI result handling]
+    R -->|Stream stage results during the run| UI
+    R -->|Write saved-project runs at finish| DB[(SQLite)]
+    UI -->|GET /projects/:id| H[FastAPI: read history and match comparable answers]
+    DB --> H
+    H -->|Saved report and comparison| UI
 ```
 
-Only the schemas and interfaces needed to support this later are in place
-right now; the pipeline itself is not wired up yet.
+## Review a question benchmark
 
-## Local setup
+In **Projects & settings**, open **Review the Noise benchmark**. The draft pairs
+each question with a public source, the original wording or topic, a buyer intent,
+and the reason for including it. Review or edit the questions, then approve the
+set to save it as a separate project. Saving does not start a run. The source
+references explain question selection and are distinct from answer citations.
+This benchmark does not estimate search demand.
+
+## Run locally
+
+Use Python 3.11+ and Node.js 20.9+. From the repository root:
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp -n .env.example .env
+python -m uvicorn api.main:app --reload
 ```
 
-## Environment variables
-
-See `.env.example`. All are optional in Phase 1 — the application must not
-crash if any of them are missing.
-
-| Variable | Purpose |
-|---|---|
-| `GEMINI_API_KEY` | Gemini free-tier API key (used starting a later phase) |
-| `OPENROUTER_API_KEY` | OpenRouter free-model API key (used starting a later phase) |
-| `GEMINI_MODEL` | Gemini model identifier |
-| `OPENROUTER_MODEL` | OpenRouter free model identifier |
-| `REQUEST_TIMEOUT` | Timeout in seconds for outbound network requests |
-| `MOCK_MODE` | When true, the app must not attempt live API calls |
-
-## Running the app
+In a second terminal:
 
 ```bash
-streamlit run app.py
+npm --prefix web ci
+npm --prefix web run dev
 ```
 
-This currently shows only the project title and a configuration status
-panel (which providers are configured, and whether mock mode is active).
-No API keys are ever displayed.
+Open http://localhost:3000 and configure a live audit. For OpenAI and Claude through [AeroLink](https://aerolink.lat/docs), set `AEROLINK_API_KEY`, `AEROLINK_OPENAI_MODEL`, and `AEROLINK_ANTHROPIC_MODEL` in the backend's `.env`. Copy the exact model IDs from AeroLink API Access. Restart the backend and select **Model recall benchmark**. OpenAI API web search uses its own direct `OPENAI_API_KEY`. API keys stay on the backend. For an API on another host, set `NEXT_PUBLIC_API_BASE_URL` in `web/.env.local`.
+
+```bash
+PYTHON_DOTENV_DISABLED=1 python -m unittest discover -s tests
+npm --prefix web run lint
+npm --prefix web run build
+```
+
+The default API binds to the local workstation. For a deployment, serve the web app and API behind an authenticated same-origin reverse proxy. Set `NEXT_PUBLIC_API_BASE_URL=/api` and have the proxy strip the `/api` prefix before forwarding to FastAPI. If `AEO_RADAR_ACCESS_TOKEN` is set, the proxy must inject it as an upstream bearer token after authenticating the user. Keep that token out of frontend variables. The API has a per-process limit on audit, draft, fan-out, and preview requests (`AEO_RADAR_REQUESTS_PER_MINUTE`). Apply per-user limits at the proxy and restrict backend egress for public deployments.
+
+## Noise case study
+
+Run `python -m scripts.seed_noise` from the repository root (with the same
+`AEO_RADAR_DB` as the API, if set). Open the Noise project and click
+**Run tracked questions**. The case uses Firecrawl Search to retrieve public
+page excerpts and a configured model to synthesize answers. Citations attach retrieved passages by ID so the model cannot invent their text or URLs. These are
+AiVisora-generated answers over retrieved evidence.
+
+The NoiseFit Buzz question searches Noise’s domain for the exact product and calling documentation. The proposed copy appears only when a retrieved first-party passage verifies the Bluetooth connection requirement.
+
+Overview compares two saved runs using only usable answers with the same
+question, collection source, model, and location. Unmatched answers are
+reported separately. A comparison shows observed changes between runs.
+
+## Measurement and tracking
+
+- **Model recall benchmark** asks selected model APIs plain questions. Provider, model, answer availability, and citation coverage are reported.
+- **OpenAI API web search** uses the configured search model and an optional country. It uses API credits and records API observations separately from model recall or sample data.
+- **Saved projects** retain editable prompts, full answer and citation evidence, run history, and recorded changes in `data/results/radar.sqlite3` by default. Save a prompt set, rerun it to establish a baseline, and repeat after making a change. Comparisons require matching prompt text, configuration, and model identifiers. Branded and unbranded prompts have separate results.
+- Enable weekly runs per project. The backend checks for due projects while it is running. It runs an overdue project once when it comes back online. Failed runs and discovery mention-rate changes appear in the project history.

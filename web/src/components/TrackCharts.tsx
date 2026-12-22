@@ -1,113 +1,121 @@
-"use client";
+import type { AIResponse, PipelineState } from "@/lib/pipeline-types";
 
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import type { Ratio, VisibilityMetrics } from "@/lib/pipeline-types";
-
-const SERIES = [
-  "var(--series-1)",
-  "var(--series-2)",
-  "var(--series-3)",
-  "var(--series-4)",
-  "var(--series-5)",
-  "var(--series-6)",
-  "var(--series-7)",
-  "var(--series-8)",
-];
-
-function pct(ratio: Ratio | undefined | null): number | null {
-  if (!ratio || ratio.rate === null) return null;
-  return Math.round(ratio.rate * 1000) / 10;
+export function providerLabel(source: string) {
+  const labels: Record<string, string> = {
+    aerolink_openai: "OpenAI via AeroLink",
+    aerolink_anthropic: "Claude via AeroLink",
+    live_openai: "OpenAI",
+    live_anthropic: "Claude",
+    live_gemini: "Gemini",
+    web_evidence: "AiVisora · sourced answer",
+    openai_search: "OpenAI web search",
+    demo: "Sample data",
+    openrouter_free: "OpenRouter",
+    groq_free: "Groq",
+  };
+  return labels[source] ?? source.replaceAll("_", " ");
 }
 
-function RateTooltip({ active, payload }: { active?: boolean; payload?: { payload: { name: string; value: number } }[] }) {
-  if (!active || !payload?.length) return null;
-  const { name, value } = payload[0].payload;
-  return (
-    <div className="rounded-md border border-black/10 bg-[var(--background)] px-3 py-2 text-xs shadow dark:border-white/20">
-      <div className="font-medium">{name}</div>
-      <div className="text-[var(--chart-text-secondary)]">{value}%</div>
-    </div>
-  );
+function usable(response: AIResponse) {
+  return response.success && Boolean(response.answer?.trim());
 }
 
-function RateBarChart({ data }: { data: { name: string; value: number }[] }) {
-  if (data.length === 0) {
-    return <p className="text-sm text-[var(--chart-text-secondary)]">Not enough data to measure.</p>;
-  }
-  return (
-    <ResponsiveContainer width="100%" height={Math.max(120, data.length * 44)}>
-      <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
-        <XAxis type="number" domain={[0, 100]} tickFormatter={(v) => `${v}%`} stroke="var(--chart-grid)" />
-        <YAxis type="category" dataKey="name" width={140} stroke="var(--chart-grid)" tick={{ fill: "var(--chart-text-secondary)", fontSize: 12 }} />
-        <Tooltip content={<RateTooltip />} cursor={{ fill: "var(--chart-grid)", opacity: 0.3 }} />
-        <Bar
-          dataKey="value"
-          radius={[0, 4, 4, 0]}
-          maxBarSize={28}
-          label={{ position: "right", formatter: (v: unknown) => `${v}%`, fill: "var(--foreground)", fontSize: 12 }}
-        >
-          {data.map((entry, index) => (
-            <Cell key={entry.name} fill={SERIES[index % SERIES.length]} />
-          ))}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
-  );
+function mentions(response: AIResponse, brand: string) {
+  return response.brand_mentions?.some((mention) => mention.brand_name === brand && mention.mentioned);
 }
 
-export default function TrackCharts({ metrics }: { metrics: VisibilityMetrics | null | undefined }) {
-  if (!metrics) {
-    return <p className="text-sm text-[var(--chart-text-secondary)]">Visibility could not be measured from the collected responses.</p>;
-  }
+function describeFailure(error: string | null) {
+  if (!error) return "The provider returned no usable answer.";
+  if (/\b429\b|RESOURCE_EXHAUSTED/i.test(error)) return "The provider’s rate limit or quota was reached.";
+  if (/\b401\b|invalid_api_key/i.test(error)) return "The provider rejected the API key.";
+  if (/\b403\b|PERMISSION_DENIED/i.test(error)) return "The provider denied access to this model or request.";
+  if (/\b402\b/i.test(error)) return "The provider reported insufficient credits.";
+  if (/\b404\b/i.test(error)) return "The configured model or endpoint was unavailable.";
+  if (/timeout|timed out/i.test(error)) return "The provider took too long to respond.";
+  if (/empty or content-free response/i.test(error)) return "The provider replied with no answer text.";
+  if (/\b5\d\d\b|UNAVAILABLE/i.test(error)) return "The provider reported a server error.";
+  return "The provider returned no usable answer.";
+}
 
-  const coreEntries: [string, Ratio][] = [
-    ["Mention Rate", metrics.mention_rate],
-    ["Recommendation Rate", metrics.recommendation_rate],
-    ["Citation Rate", metrics.citation_rate],
-  ];
-  const coreData = coreEntries
-    .map(([name, ratio]) => ({ name, value: pct(ratio) }))
-    .filter((d): d is { name: string; value: number } => d.value !== null);
-  const unmeasurable = coreEntries.filter(([, ratio]) => pct(ratio) === null).map(([name]) => name);
-
-  const sovBrands = [metrics.target_brand, ...metrics.competitors];
-  const sovData = sovBrands
-    .map((brand) => ({ name: brand, value: pct(metrics.share_of_voice[brand]) }))
-    .filter((d): d is { name: string; value: number } => d.value !== null);
-
-  const sourceNames = Object.keys(metrics.by_source);
-  const sourceData = sourceNames
-    .map((source) => ({ name: source.replace(/_/g, " "), value: pct(metrics.by_source[source].mention_rate) }))
-    .filter((d): d is { name: string; value: number } => d.value !== null);
+export default function TrackCharts({ state }: { state: PipelineState }) {
+  const responses = state.analyzed_responses ?? [];
+  const answers = responses.filter(usable);
+  const branded = new Set(state.branded_prompt_ids ?? []);
+  const discovery = answers.filter((response) => !branded.has(response.prompt_id));
+  const { target_brand: target } = state;
+  const brandRows = [target, ...state.competitors.filter((brand) => brand !== target)]
+    .map((brand) => ({ brand, count: discovery.filter((response) => mentions(response, brand)).length }))
+    .sort((a, b) => b.count - a.count);
+  const targetCount = brandRows.find((row) => row.brand === target)?.count ?? 0;
+  const targetRecommendations = discovery.filter((response) =>
+    response.brand_mentions?.some((mention) => mention.brand_name === target && mention.recommended === true)
+  ).length;
+  const sources = [...new Set(responses.map((response) => response.source_type))];
 
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h3 className="mb-2 text-sm font-semibold">{metrics.target_brand}</h3>
-        <RateBarChart data={coreData} />
-        {unmeasurable.length > 0 && (
-          <p className="mt-1 text-xs text-[var(--chart-text-secondary)]">
-            Not measurable (no usable responses): {unmeasurable.join(", ")}
-          </p>
-        )}
-        <p className="mt-1 text-xs text-[var(--chart-text-secondary)]">
-          Average mention position: {metrics.average_mention_position.value ?? "N/A"} (n={metrics.average_mention_position.sample_size})
-        </p>
+    <div className="space-y-7">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {[
+          ["Discovery mentions", `${targetCount} / ${discovery.length}`],
+          ["Discovery recommendations", `${targetRecommendations} / ${discovery.length}`],
+          ["Usable answers", `${answers.length} / ${responses.length}`],
+        ].map(([label, value]) => (
+          <div key={label} className="report-panel p-4">
+            <p className="text-sm text-[var(--chart-text-secondary)]">{label}</p>
+            <p className="mt-1 text-2xl font-semibold tabular-nums">{value}</p>
+          </div>
+        ))}
       </div>
 
-      {sovData.length > 0 && (
-        <div>
-          <h3 className="mb-2 text-sm font-semibold">Share of Voice</h3>
-          <RateBarChart data={sovData} />
-        </div>
-      )}
+      <div className="report-panel p-5">
+        <h3 className="text-base font-semibold">Brands mentioned in discovery answers</h3>
+        <p className="mt-1 text-sm text-[var(--chart-text-secondary)]">Each answer can mention several brands. These questions leave out the brands being compared.</p>
+        {discovery.length > 0 && (
+          <ul className="mt-4 space-y-3">
+            {brandRows.map(({ brand, count }) => {
+              const rate = Math.round(count / discovery.length * 100);
+              return <li key={brand}>
+                <div className="flex justify-between gap-4 text-sm">
+                  <span className={brand === target ? "font-semibold" : undefined}>{brand}{brand === target && " (your brand)"}</span>
+                  <span className="shrink-0 tabular-nums">{count}/{discovery.length} · {rate}%</span>
+                </div>
+                <div aria-hidden="true" className="mt-1 h-2 rounded-full bg-black/5 dark:bg-white/10">
+                  <div className={`h-full rounded-full ${brand === target ? "bg-accent" : "bg-[var(--series-1)]"}`} style={{ width: `${rate}%` }} />
+                </div>
+              </li>;
+            })}
+          </ul>
+        )}
+        {!state.competitors.length && <p className="mt-4 text-sm">No competitors could be confirmed from the answers.</p>}
+      </div>
 
-      {sourceData.length > 0 && (
-        <div>
-          <h3 className="mb-2 text-sm font-semibold">Cross-model visibility (mention rate)</h3>
-          <RateBarChart data={sourceData} />
-        </div>
-      )}
+      <div className="overflow-x-auto report-panel p-5">
+        <h3 className="mb-3 text-base font-semibold">Answer Coverage</h3>
+        <table className="w-full text-left text-sm">
+          <thead><tr className="border-b border-[var(--chart-grid)]">
+            <th className="p-2">Provider</th><th className="p-2">Answers received</th><th className="p-2">{target} mentions in discovery</th>
+          </tr></thead>
+          <tbody>{sources.map((source) => {
+            const attempts = responses.filter((response) => response.source_type === source);
+            const received = attempts.filter(usable);
+            const subset = discovery.filter((response) => response.source_type === source);
+            const failures = attempts.filter((response) => !usable(response));
+            return <tr key={source} className="align-top">
+              <th scope="row" className="p-2 font-medium">{providerLabel(source)}</th>
+              <td className="p-2">
+                {received.length}/{attempts.length}
+                {failures.length > 0 && <ul className="mt-1 text-xs text-[var(--chart-text-secondary)]">
+                  {[...new Set(failures.map((response) => describeFailure(response.error_message)))].map((reason) =>
+                    <li key={reason}>{reason}</li>
+                  )}
+                </ul>}
+              </td>
+              <td className="p-2">{subset.length ? `${subset.filter((response) => mentions(response, target)).length}/${subset.length}` : "No discovery answers"}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+        {answers.length < responses.length && <p className="mt-3 text-xs text-[var(--chart-text-secondary)]">Missing responses lower coverage. Mention rates use only answers received.</p>}
+      </div>
     </div>
   );
 }

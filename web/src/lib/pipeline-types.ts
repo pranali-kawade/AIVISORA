@@ -120,14 +120,35 @@ export interface PromptItem {
   intent: string | null;
 }
 
+export interface Citation {
+  url: string | null;
+  title: string | null;
+  domain: string | null;
+  excerpt?: string | null;
+  start_index?: number | null;
+  end_index?: number | null;
+}
+
+export interface ResponseAttribution {
+  prompt_id: string;
+  source_type: string;
+  usable: boolean;
+  target_mentioned: boolean;
+  citation_state: "present" | "none" | "unavailable";
+  cites_target: boolean;
+  citations: { url: string | null; domain: string | null; points_to: string; competitor_brand: string | null }[];
+}
+
 export interface AIResponse {
   source_type: string;
   model_name: string | null;
   prompt_id: string;
   prompt: string;
   answer: string | null;
-  citations: unknown[];
-  brand_mentions: unknown[];
+  citations: Citation[];
+  citations_known?: boolean | null;
+  country?: string | null;
+  brand_mentions: { brand_name: string; mentioned: boolean; recommended?: boolean | null; context_snippet?: string | null }[];
   timestamp: string;
   success: boolean;
   error_message: string | null;
@@ -135,8 +156,13 @@ export interface AIResponse {
 
 /** The pipeline's own `PipelineState`, as serialized by `jsonable_encoder`. */
 export interface PipelineState {
+  question_sources?: Record<string, import("./api").QuestionProvenance>;
   target_brand: string;
   category?: string | null;
+  mode?: "demo" | "model" | "search" | "evidence";
+  case_study?: "noise" | null;
+  verified_edit?: { prompt_id: string; url: string; title: string; excerpt: string; placement: string; copy: string };
+  country?: string | null;
   website?: string | null;
   competitors: string[];
   competitor_sites: Record<string, string>;
@@ -145,17 +171,24 @@ export interface PipelineState {
   ai_responses?: AIResponse[];
   analyzed_responses?: AIResponse[];
   visibility_results?: VisibilityMetrics | null;
+  edit_page?: { prompt_id: string; url: string };
   website_data?: PageEvidence[];
   competitor_data?: Record<string, PageEvidence[]>;
-  attribution_results?: unknown;
+  branded_prompt_ids?: string[];
+  prompt_cohorts?: Record<"discovery" | "branded", VisibilityMetrics>;
+  attribution_results?: {
+    target_citation_count: number;
+    citation_unavailable_count: number;
+    responses: ResponseAttribution[];
+  };
   gap_results?: GapReport | null;
   action_plan?: ActionPlan | null;
 }
 
-export interface PipelineEvent {
-  stage: string;
-  state: PipelineState;
-}
+export type PipelineEvent =
+  | { stage: "collection_progress"; collected: number; expected: number }
+  | { stage: "generate_prompts" | "collect_ai_responses" | "identify_competitors" | "analyze_responses" | "visibility"
+      | "acquire_website_evidence" | "diagnose" | "optimize"; state: PipelineState };
 
 export interface DraftedContent {
   category: GapCategory;

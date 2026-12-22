@@ -22,16 +22,31 @@ class SourceType(str, Enum):
 
     Every collected response must be tagged with exactly one of these
     values so that LIVE data, OPEN/FREE MODEL data, and OBSERVED/SAMPLE
-    data are never silently mixed together. No value here may claim to be
-    ChatGPT, Claude, Perplexity, or a live Google AI Overview API, because
-    the project never has access to any of those as paid/live services.
+    data are never silently mixed together.
+
+    ``LIVE_OPENAI`` / ``LIVE_ANTHROPIC`` are used ONLY for a response that
+    actually came from the real, official OpenAI API (api.openai.com) or
+    the real, official Anthropic API (api.anthropic.com) with a valid
+    credential for that service -- never for an OpenAI-compatible
+    open-weight model hosted elsewhere (OpenRouter, Groq, or anything
+    named "gpt-oss"), and never for Perplexity or a live Google AI
+    Overview API, since this project has no legitimate access to those.
+    If the OpenAI/Anthropic API key is absent or invalid, the corresponding
+    collector must fail structurally (``success=False``) -- it must never
+    fall back to labelling a different provider's output as OpenAI/Anthropic.
     """
 
+    AEROLINK_OPENAI = "aerolink_openai"
+    AEROLINK_ANTHROPIC = "aerolink_anthropic"
+    DEMO = "demo"
+    WEB_EVIDENCE = "web_evidence"
     LIVE_GEMINI = "live_gemini"
+    OPENAI_SEARCH = "openai_search"
+    LIVE_OPENAI = "live_openai"
+    LIVE_ANTHROPIC = "live_anthropic"
     OPENROUTER_FREE = "openrouter_free"
     GROQ_FREE = "groq_free"
     GOOGLE_AIO_OBSERVED = "google_aio_observed"
-    MOCK = "mock"
 
 
 class PromptItem(BaseModel):
@@ -57,6 +72,9 @@ class Citation(BaseModel):
 
     url: Optional[HttpUrl] = Field(default=None, description="Citation URL, if provided by the source")
     title: Optional[str] = Field(default=None, description="Citation title, if provided by the source")
+    excerpt: Optional[str] = None
+    start_index: Optional[int] = Field(default=None, ge=0)
+    end_index: Optional[int] = Field(default=None, ge=0)
     domain: Optional[str] = Field(default=None, description="Source domain, if known or derivable")
 
 
@@ -100,6 +118,8 @@ class AIResponse(BaseModel):
     prompt: str = Field(..., min_length=1, description="The prompt text that was sent")
     answer: Optional[str] = Field(default=None, description="Raw answer text returned by the provider")
     citations: list[Citation] = Field(default_factory=list, description="Citations extracted from the response")
+    country: Optional[str] = None
+    citations_known: Optional[bool] = None
     brand_mentions: list[BrandMention] = Field(
         default_factory=list,
         description="Brand mentions detected in this response, if any extraction has been performed",

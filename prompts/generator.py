@@ -2,7 +2,7 @@
 
 Prompt *count* stays a deterministic Python parameter (CLAUDE.md: fan-out
 and prompt counts are never LLM-decided). Prompt *content* now comes from
-`collectors.failover` (Gemini -> OpenRouter -> Groq, one request per
+`collectors.failover` (one request per
 provider, no retries), validated as `list[schemas.models.PromptItem]` via
 Pydantic before anything downstream trusts it.
 
@@ -84,11 +84,13 @@ def _generation_prompt(
         "Generate exactly "
         f"{prompt_count} distinct, natural-language questions a real person might ask an "
         f"AI search assistant, spread as evenly as you can across these intents: {INTENTS}. "
-        "Most questions should be about the category in general (do not name the target "
-        "brand in most of them) so we can observe whether it comes up organically; only "
-        "comparison questions should name a competitor, and only commercial questions "
-        "should name the target brand directly."
+        "Use realistic buyer needs to make the questions distinct. Ask for a concise response. "
+        "Include a question asking for several products that fit a specific buyer need."
     )
+    if competitors:
+        lines.append("Keep most questions unbranded. A comparison question may name the target and one competitor.")
+    else:
+        lines.append("Keep every question unbranded. Use the category and use case without naming any brands.")
     lines.append(
         "Respond with ONLY a JSON array (no prose, no markdown code fence) of objects "
         'with exactly two keys: "prompt" (the question text) and "intent" (one of '

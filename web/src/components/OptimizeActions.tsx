@@ -1,14 +1,16 @@
 "use client";
 
 import { Fragment, useState } from "react";
+import ChangeForm from "./ChangeForm";
+import FindingEvidence from "./FindingEvidence";
 import { draftContent } from "@/lib/api";
-import type { ActionPlan, DraftedContent, OptimizationAction, PageEvidence } from "@/lib/pipeline-types";
+import type { ActionPlan, DraftedContent, OptimizationAction, PageEvidence, PipelineState } from "@/lib/pipeline-types";
 
 function highlightPlaceholders(text: string) {
   const parts = text.split(/(\[VERIFY:[^\]]*\])/g);
   return parts.map((part, i) =>
     part.startsWith("[VERIFY:") ? (
-      <mark key={i} className="rounded bg-amber-200 px-1 text-amber-950 dark:bg-amber-500/30 dark:text-amber-200">
+      <mark key={i} className="bg-amber-200 px-1 text-amber-950 dark:bg-amber-500/30 dark:text-amber-200">
         {part}
       </mark>
     ) : (
@@ -30,9 +32,19 @@ function descriptionSections(description: string) {
   });
 }
 
-function beforePage(action: OptimizationAction, targetPages: PageEvidence[], competitorPages: Record<string, PageEvidence[]>): PageEvidence | null {
-  const pages = action.competitor ? competitorPages[action.competitor] ?? [] : targetPages;
-  return pages.find((p) => p.content_present) ?? pages[0] ?? null;
+function beforePage(action: OptimizationAction, targetPages: PageEvidence[], editUrl?: string): PageEvidence | null {
+  const usable = targetPages.filter((page) => page.content_present);
+  const pageTerms = {
+    FAQ_GAP: /faq|frequently asked|help/i,
+    PRODUCT_INFORMATION_GAP: /product|service|feature|pricing/i,
+    COMPETITOR_CONTENT_GAP: /product|service|feature|integration/i,
+  };
+  if (["CONTENT_GAP", "FAQ_GAP", "EVIDENCE_GAP"].includes(action.category)) {
+    return usable.find((page) => page.url === editUrl) ?? null;
+  }
+  const pattern = pageTerms[action.category as keyof typeof pageTerms];
+  return (pattern && usable.find((page) => pattern.test([page.url, page.title, ...page.headings.h2].join(" "))))
+    || usable[0] || null;
 }
 
 /** The single accent, graduated by priority rather than introducing new
@@ -52,7 +64,7 @@ function priorityLabel(priority: string): string {
 function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: DraftedContent }) {
   if (draft.error) {
     return (
-      <p className="mt-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+      <p className="mt-2 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
         Draft unavailable: {draft.error}
       </p>
     );
@@ -67,7 +79,7 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
         <h5 className="mb-1 text-xs font-semibold text-[var(--chart-text-secondary)]">
           Before (current evidence{before ? ` — ${before.url}` : ""})
         </h5>
-        <div className="rounded-md border border-black/10 p-3 text-sm dark:border-white/15">
+        <div className="border border-black/10 p-3 text-sm dark:border-white/15">
           <p>
             <span className="text-[var(--chart-text-secondary)]">Meta description: </span>
             {before?.meta_description ?? <em>none observed</em>}
@@ -82,10 +94,10 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
         <h5 className="mb-1 text-xs font-semibold text-[var(--series-1)]">
           {"After (draft — needs fact-check)"}
         </h5>
-        <div className="rounded-md border border-[var(--series-1)]/40 p-3 text-sm">
+        <div className="border border-[var(--series-1)]/40 p-3 text-sm">
           {draft.meta_description && <p>{highlightPlaceholders(draft.meta_description)}</p>}
           {draft.json_ld_suggestion && (
-            <pre className="mt-2 overflow-x-auto rounded bg-black/5 p-2 text-xs dark:bg-white/10">
+            <pre className="mt-2 overflow-x-auto bg-black/5 p-2 text-xs dark:bg-white/10">
               {draft.json_ld_suggestion}
             </pre>
           )}
@@ -101,7 +113,7 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
           )}
         </div>
       </div>
-      <section className="mt-6 rounded-md border border-black/10 p-3 dark:border-white/15">
+      <section className="mt-6 border border-black/10 p-3 dark:border-white/15">
         <h4 className="text-xs font-semibold text-[var(--chart-text-secondary)]">Not verifiable by this tool</h4>
         <ul className="mt-2 list-disc pl-5 text-sm text-[var(--chart-text-secondary)]">
           <li>Google Search Console and Bing Webmaster Tools registration.</li>
@@ -119,10 +131,12 @@ function DraftPreview({ before, draft }: { before: PageEvidence | null; draft: D
 interface OptimizeActionsProps {
   plan: ActionPlan | null | undefined;
   targetPages: PageEvidence[];
-  competitorPages: Record<string, PageEvidence[]>;
+  state: PipelineState;
+  allowDraft: boolean;
+  onRecordChange?: (action: string, note: string) => Promise<void>;
 }
 
-export default function OptimizeActions({ plan, targetPages, competitorPages }: OptimizeActionsProps) {
+export default function OptimizeActions({ plan, targetPages, state, allowDraft, onRecordChange }: OptimizeActionsProps) {
   const [drafts, setDrafts] = useState<Record<number, { loading: boolean; result?: DraftedContent; error?: string }>>({});
 
   if (!plan || plan.actions.length === 0) {
@@ -131,7 +145,7 @@ export default function OptimizeActions({ plan, targetPages, competitorPages }: 
 
   async function handleDraft(index: number, action: OptimizationAction) {
     setDrafts((prev) => ({ ...prev, [index]: { loading: true } }));
-    const before = beforePage(action, targetPages, competitorPages);
+    const before = beforePage(action, targetPages, state.edit_page?.url);
     try {
       const result = await draftContent({
         category: action.category,
@@ -165,17 +179,17 @@ export default function OptimizeActions({ plan, targetPages, competitorPages }: 
         const showPriorityHeader = action.priority !== currentPriority;
         currentPriority = action.priority;
         const draftState = drafts[index];
-        const before = beforePage(action, targetPages, competitorPages);
+        const before = beforePage(action, targetPages, state.edit_page?.url);
         return (
           <div key={index}>
             {showPriorityHeader && (
               <h4 className="mt-2 mb-2 text-xs font-semibold text-[var(--chart-text-secondary)]">{priorityLabel(action.priority)}</h4>
             )}
-            <div
+            <details
               className="border-l-2 py-1 pl-4"
               style={{ borderLeftColor: priorityAccentColor(action.priority) }}
             >
-              <p className="font-medium">{action.title}</p>
+              <summary className="cursor-pointer font-medium">{action.title}</summary>
               {descriptionSections(action.description).map((section, i) => (
                 <p key={i} className="mt-1 text-sm">
                   {section.label && <span className="font-semibold">{section.label}: </span>}
@@ -191,32 +205,29 @@ export default function OptimizeActions({ plan, targetPages, competitorPages }: 
                 {action.competitor && <span>Competitor: {action.competitor}</span>}
               </div>
 
-              {action.kind === "OPTIMIZATION" && (
+              {before && action.kind === "OPTIMIZATION" && (
+                <p className="mt-2 break-all text-xs">Candidate target page · {before.url}{before.headings.h1[0] && ` · ${before.headings.h1[0]}`}</p>
+              )}
+              <FindingEvidence category={action.category} competitor={action.competitor} state={state} />
+              {onRecordChange && action.kind === "OPTIMIZATION" && (
+                <ChangeForm onRecord={(note) => onRecordChange(action.title, note)} />
+              )}
+              {allowDraft && action.kind === "OPTIMIZATION" && (
                 <button
                   onClick={() => handleDraft(index, action)}
                   disabled={draftState?.loading}
-                  className="mt-3 rounded-md border border-[var(--series-1)] px-3 py-1 text-xs font-medium text-[var(--series-1)] disabled:opacity-50"
+                  className="mt-3 border border-[var(--series-1)] px-3 py-1 text-xs font-medium text-[var(--series-1)] disabled:opacity-50"
                 >
                   {draftState?.loading ? "Drafting…" : "Draft FAQ / schema content (opt-in)"}
                 </button>
               )}
               {draftState?.error && <p className="mt-2 text-sm text-red-600">{draftState.error}</p>}
               {draftState?.result && <DraftPreview before={before} draft={draftState.result} />}
-            </div>
+            </details>
           </div>
         );
       })}
-      <section className="mt-6 rounded-md border border-black/10 p-3 dark:border-white/15">
-        <h4 className="text-xs font-semibold text-[var(--chart-text-secondary)]">Not verifiable by this tool</h4>
-        <ul className="mt-2 list-disc pl-5 text-sm text-[var(--chart-text-secondary)]">
-          <li>Google Search Console and Bing Webmaster Tools registration.</li>
-          <li>OpenAI&apos;s merchant program (only for brands that sell products; application-based; availability varies by region).</li>
-          <li>Earning real third-party mentions (reviews, press, genuine community participation).</li>
-        </ul>
-        <p className="mt-2 text-xs text-[var(--chart-text-secondary)]">
-          Prefer honest comparisons with a stated methodology, or placement in third-party lists — not self-ranked &quot;best X&quot; lists.
-        </p>
-      </section>
+
     </div>
   );
 }

@@ -137,6 +137,7 @@ class GeminiCollector(BaseCollector):
             prompt=prompt.prompt,
             answer=answer,
             citations=citations,
+            citations_known=raw_citations is not None,
             success=True,
         )
 

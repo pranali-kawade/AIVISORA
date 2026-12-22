@@ -41,13 +41,18 @@ class Settings:
     """Immutable snapshot of application configuration."""
 
     gemini_api_key: str | None
-    openrouter_api_key: str | None
-    groq_api_key: str | None
+    openai_api_key: str | None
+    anthropic_api_key: str | None
     firecrawl_api_key: str | None
     gemini_model: str
-    openrouter_model: str
-    groq_model: str
+    openai_model: str
+    anthropic_model: str
     request_timeout: int
+    openai_search_model: str = "gpt-5-search-api"
+
+    aerolink_api_key: str | None = None
+    aerolink_openai_model: str | None = None
+    aerolink_anthropic_model: str | None = None
 
     @property
     def gemini_configured(self) -> bool:
@@ -55,14 +60,22 @@ class Settings:
         return bool(self.gemini_api_key)
 
     @property
-    def openrouter_configured(self) -> bool:
-        """Whether an OpenRouter API key is present (does not verify validity)."""
-        return bool(self.openrouter_api_key)
+    def openai_configured(self) -> bool:
+        """Whether a real OpenAI API key is present (does not verify validity)."""
+        return self.aerolink_openai_configured or bool(self.openai_api_key)
 
     @property
-    def groq_configured(self) -> bool:
-        """Whether a Groq API key is present (does not verify validity)."""
-        return bool(self.groq_api_key)
+    def anthropic_configured(self) -> bool:
+        """Whether a real Anthropic API key is present (does not verify validity)."""
+        return self.aerolink_anthropic_configured or bool(self.anthropic_api_key)
+
+    @property
+    def aerolink_openai_configured(self) -> bool:
+        return bool(self.aerolink_api_key and self.aerolink_openai_model)
+
+    @property
+    def aerolink_anthropic_configured(self) -> bool:
+        return bool(self.aerolink_api_key and self.aerolink_anthropic_model)
 
     @property
     def firecrawl_configured(self) -> bool:
@@ -78,13 +91,17 @@ def load_settings() -> Settings:
     reimporting the module.
     """
     return Settings(
+        aerolink_api_key=os.getenv("AEROLINK_API_KEY") or None,
+        aerolink_openai_model=os.getenv("AEROLINK_OPENAI_MODEL") or None,
+        aerolink_anthropic_model=os.getenv("AEROLINK_ANTHROPIC_MODEL") or None,
         gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
-        openrouter_api_key=os.getenv("OPENROUTER_API_KEY") or None,
-        groq_api_key=os.getenv("GROQ_API_KEY") or None,
+        openai_api_key=os.getenv("OPENAI_API_KEY") or None,
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY") or None,
         firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY") or None,
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.6-flash"),
-        openrouter_model=os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free"),
-        groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001"),
+        openai_search_model=os.getenv("OPENAI_SEARCH_MODEL", "gpt-5-search-api"),
         request_timeout=_get_int("REQUEST_TIMEOUT", 30),
     )
 

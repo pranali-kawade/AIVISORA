@@ -1,38 +1,24 @@
-"""FastAPI backend for AEO Radar (Phase 5).
-
-A thin HTTP/SSE layer over the existing Phase 1 pipeline generator
-(``agents.graph.run_pipeline``) and the existing ``analysis`` /
-``optimizer`` / ``collectors`` modules -- none of those are rewritten
-here. Response bodies reuse the pipeline's own dataclasses / Pydantic
-models directly: ``fastapi.encoders.jsonable_encoder`` serializes both
-natively, so there is no separate hand-maintained response-schema layer.
-
-Endpoints:
-
-* ``GET /providers``      -- which AI providers are configured (booleans
-  only, never a secret value).
-* ``POST /audits/stream`` -- runs one audit and streams a
-  ``text/event-stream`` (SSE) progress event per pipeline stage, wrapping
-  ``run_pipeline``'s generator directly.
-* ``POST /fan-out``       -- Phase 3's query fan-out for a single prompt,
-  opt-in from the UI. Never invoked automatically as part of
-  ``/audits/stream`` -- CLAUDE.md is explicit that fan-out must not
-  auto-run for every prompt in every audit (free-tier quota risk).
-
-CORS is opened only for the local Next.js dev server (``localhost:3000``);
-this is a local developer tool, not a public API.
-"""
+"""HTTP API for live and recurring AEO Radar audits."""
 
 from __future__ import annotations
 
 import json
+import logging
+import os
+from collections import deque
+from secrets import compare_digest
+from time import monotonic
+from contextlib import asynccontextmanager
+from threading import Event, Lock, Thread
+from typing import Literal
+from html import escape
 from typing import Iterator, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 from agents.graph import run_pipeline
 from analysis.gaps import GapCategory, GapFinding, GapStatus
@@ -41,12 +27,59 @@ from config import settings
 from optimizer.content_drafter import draft_optimization_content
 from prompts.generator import fan_out_queries
 from schemas.models import PromptItem
+from api import projects
+from crawler.public_fetch import fetch_public_text
 
-app = FastAPI(title="AEO Radar API")
+@asynccontextmanager
+async def lifespan(_app):
+    stop = Event()
+    worker = Thread(target=_run_scheduler, args=(stop,), daemon=True, name="radar-scheduler")
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="AEO Radar API", lifespan=lifespan)
+
+_recent_requests = deque()
+_request_lock = Lock()
+
+
+@app.middleware("http")
+async def protect_api(request: Request, call_next):
+    if request.method != "OPTIONS":
+        token = os.getenv("AEO_RADAR_ACCESS_TOKEN")
+        authorization = request.headers.get("Authorization", "")
+        if token and not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+            return JSONResponse({"detail": "API authentication required."}, status_code=401)
+        costly = request.method == "POST" and (
+            request.url.path.startswith(("/audits/", "/optimize/"))
+            or request.url.path == "/fan-out"
+            or (request.url.path.startswith("/projects/") and request.url.path.endswith("/runs"))
+        )
+        if costly:
+            try:
+                limit = max(1, int(os.getenv("AEO_RADAR_REQUESTS_PER_MINUTE", "12")))
+            except ValueError:
+                limit = 12
+            current = monotonic()
+            with _request_lock:
+                while _recent_requests and _recent_requests[0] <= current - 60:
+                    _recent_requests.popleft()
+                if len(_recent_requests) >= limit:
+                    return JSONResponse(
+                        {"detail": "Audit request limit reached. Try again shortly."},
+                        status_code=429, headers={"Retry-After": "60"},
+                    )
+                _recent_requests.append(current)
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -55,17 +88,53 @@ app.add_middleware(
 class AuditRequest(BaseModel):
     """The audit inputs the Next.js frontend's form collects, as a request body."""
 
-    target_brand: str = Field(..., min_length=1)
-    category: str = Field(..., min_length=1)
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    target_brand: str = Field(..., min_length=1, max_length=200)
+    category: str = Field(..., min_length=1, max_length=300)
     website: Optional[str] = None
-    competitors: list[str] = Field(default_factory=list)
-    competitor_sites: dict[str, str] = Field(default_factory=dict)
+    competitors: list[str] = Field(default_factory=list, max_length=10)
+    competitor_sites: dict[str, str] = Field(default_factory=dict, max_length=10)
     prompt_count: int = Field(default=8, ge=1, le=20)
+    mode: Literal["model", "search", "evidence"] = "model"
+    case_study: Literal["noise"] | None = None
+    country: Optional[str] = Field(default=None, pattern=r"^[A-Z]{2}$")
     use_openai: bool = True
     use_anthropic: bool = True
     use_gemini: bool = True
-    use_openrouter: bool = True
-    use_groq: bool = True
+
+
+class QuestionProvenance(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    kind: Literal["search_result", "published_question", "brand_documentation", "model_generated", "manual"]
+    intent: Literal["discovery", "comparison", "support"] | None = None
+    url: HttpUrl | None = None
+    origin: str = Field(default="", max_length=400)
+    reason: str = Field(default="", max_length=600)
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if self.kind in {"search_result", "published_question", "brand_documentation"} and (
+            not self.url or self.url.username or self.url.password or not self.origin or not self.reason
+        ):
+            raise ValueError("Evidence-backed questions need a public source URL, original wording, and inclusion reason.")
+        return self
+
+
+class ProjectInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=150)
+    audit: AuditRequest
+    prompts: list[str] = Field(min_length=1, max_length=20)
+    question_sources: dict[str, QuestionProvenance] = Field(default_factory=dict, max_length=20)
+    weekly: bool = False
+    demo: bool = False
+
+
+class ChangeInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    action: str = Field(min_length=1, max_length=300)
+    note: str = Field(min_length=1, max_length=2000)
 
 
 class FanOutRequest(BaseModel):
@@ -116,27 +185,33 @@ def _selected_providers(req: AuditRequest) -> list:
     """The real provider collectors for the environments the caller
     selected, constructed lazily.
     """
+    if req.mode == "evidence":
+        if not settings.firecrawl_configured:
+            return []
+        from collectors.web_evidence import WebEvidenceCollector
+
+        return [WebEvidenceCollector(noise_case=req.case_study == "noise")]
+
+    if req.mode == "search":
+        if not settings.openai_api_key:
+            return []
+        from collectors.openai import OpenAICollector
+
+        return [OpenAICollector(settings=settings, search=True, country=req.country)]
+
     selected: list = []
-    if req.use_openai:
+    if req.use_openai and settings.openai_configured:
         from collectors.openai import OpenAICollector
 
         selected.append(OpenAICollector())
-    if req.use_anthropic:
+    if req.use_anthropic and settings.anthropic_configured:
         from collectors.anthropic import AnthropicCollector
 
         selected.append(AnthropicCollector())
-    if req.use_gemini:
+    if req.use_gemini and settings.gemini_configured:
         from collectors.gemini import GeminiCollector
 
         selected.append(GeminiCollector())
-    if req.use_openrouter:
-        from collectors.openrouter import OpenRouterCollector
-
-        selected.append(OpenRouterCollector())
-    if req.use_groq:
-        from collectors.groq import GroqCollector
-
-        selected.append(GroqCollector())
     return selected
 
 
@@ -145,59 +220,190 @@ def providers() -> dict:
     """Which AI providers are configured -- booleans only, never a secret."""
     return {
         "openai_configured": settings.openai_configured,
+        "openai_search_configured": bool(settings.openai_api_key),
+        "aerolink_openai_configured": settings.aerolink_openai_configured,
+        "aerolink_anthropic_configured": settings.aerolink_anthropic_configured,
         "anthropic_configured": settings.anthropic_configured,
         "gemini_configured": settings.gemini_configured,
-        "openrouter_configured": settings.openrouter_configured,
-        "groq_configured": settings.groq_configured,
         "firecrawl_configured": settings.firecrawl_configured,
         "any_ai_provider_configured": (
             settings.openai_configured
             or settings.anthropic_configured
             or settings.gemini_configured
-            or settings.openrouter_configured
-            or settings.groq_configured
         ),
     }
 
 
-def _audit_event_stream(req: AuditRequest) -> Iterator[str]:
-    state = {
-        "target_brand": req.target_brand.strip(),
-        "category": req.category.strip(),
-        "website": (req.website or "").strip() or None,
+def _sse(stage: str, payload: dict) -> str:
+    return f"event: {stage}\ndata: {json.dumps(jsonable_encoder(payload))}\n\n"
+
+
+def _pipeline_state(req: AuditRequest) -> dict:
+    return {
+        "mode": req.mode,
+        "case_study": req.case_study,
+        "country": req.country,
+        "target_brand": req.target_brand,
+        "category": req.category,
+        "website": req.website or None,
         "competitors": req.competitors,
         "competitor_sites": req.competitor_sites,
         "prompt_count": req.prompt_count,
     }
-    for event in run_pipeline(state, providers=_selected_providers(req)):
-        yield f"event: {event['stage']}\ndata: {json.dumps(jsonable_encoder(event))}\n\n"
-    yield "event: done\ndata: {}\n\n"
+
+
+def _audit_event_stream(state, *, project=None, **options) -> Iterator[str]:
+    def finish(status, message=None, result=None):
+        if project:
+            projects.save_run(project, status, jsonable_encoder(result) if result else None, message)
+        return _sse("done", {"status": status, "message": message})
+
+    try:
+        for event in run_pipeline(state, collection_progress=True, **options):
+            if event["stage"] == "collection_progress":
+                yield _sse(event["stage"], event)
+                continue
+            yield _sse(event["stage"], event)
+            state = event["state"]
+            if event["stage"] == "generate_prompts" and not state["prompts"]:
+                yield finish("failed", "Prompt generation returned no usable prompts. Check provider configuration or try a saved prompt set.")
+                return
+            if event["stage"] == "collect_ai_responses" and not any(r.success and r.answer and r.answer.strip() for r in state["ai_responses"]):
+                errors = sorted({r.error_message for r in state["ai_responses"] if r.error_message})
+                detail = " ".join(errors)[:700]
+                yield finish("failed", f"No provider returned a usable answer. {detail}".strip())
+                return
+
+        metrics = state["visibility_results"]
+        coverage_missing = (
+            (state.get("website") and not state.get("website_data"))
+            or any(not pages for pages in state.get("competitor_data", {}).values())
+            or len(state["prompts"]) < state["prompt_count"]
+        )
+        partial = metrics.usable_responses < metrics.total_responses or coverage_missing
+        yield finish("partial" if partial else "completed", result=state)
+    except Exception:
+        logging.getLogger(__name__).exception("Audit pipeline failed")
+        yield finish("failed", "The audit stopped unexpectedly. Check the backend logs.")
 
 
 @app.post("/audits/stream")
 def stream_audit(req: AuditRequest) -> StreamingResponse:
-    """Run one audit, streaming a progress event after each pipeline stage
-    (Phase 1's generator, unchanged). A clear 400 -- never a crash, never a
-    silently degraded run -- when no provider is configured or selected.
-    """
-    if not (
-        settings.openai_configured
-        or settings.anthropic_configured
-        or settings.gemini_configured
-        or settings.openrouter_configured
-        or settings.groq_configured
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "No AI provider is configured. Set at least one of OPENAI_API_KEY, "
-                "ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or GROQ_API_KEY "
-                "in your .env file, then restart the server."
-            ),
-        )
-    if not (req.use_openai or req.use_anthropic or req.use_gemini or req.use_openrouter or req.use_groq):
-        raise HTTPException(status_code=400, detail="Select at least one AI environment.")
-    return StreamingResponse(_audit_event_stream(req), media_type="text/event-stream")
+    providers = _selected_providers(req)
+    if not providers:
+        raise HTTPException(status_code=400, detail="Select at least one configured AI provider.")
+    return StreamingResponse(
+        _audit_event_stream(_pipeline_state(req), providers=providers),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _require_project(project_id: str):
+    project = projects.get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return project
+
+
+def _save_project(req: ProjectInput, project_id=None):
+    if req.demo:
+        raise HTTPException(status_code=422, detail="Sample audits are retired.")
+    if any(not prompt.strip() or len(prompt) > 1500 for prompt in req.prompts):
+        raise HTTPException(status_code=422, detail="Use prompts between 1 and 1,500 characters.")
+    req.prompts = [prompt.strip() for prompt in req.prompts]
+    if len({prompt.casefold() for prompt in req.prompts}) != len(req.prompts):
+        raise HTTPException(status_code=422, detail="Remove duplicate prompts before saving.")
+    if set(req.question_sources) - set(req.prompts):
+        raise HTTPException(status_code=422, detail="Question evidence must match the exact saved question.")
+    saved_id = projects.save_project(req.model_dump(mode="json"), project_id)
+    return _require_project(saved_id)
+
+
+def _project_audit(project):
+    if project["demo"]:
+        raise HTTPException(status_code=410, detail="This project contains a retired sample audit.")
+
+    req = AuditRequest.model_validate(project["audit"])
+    providers = _selected_providers(req)
+    if not providers:
+        raise HTTPException(status_code=400, detail="The saved audit has no configured provider for its selected mode.")
+    state = _pipeline_state(req)
+    state["run_config"] = req.model_dump(mode="json")
+    state["question_sources"] = project.get("question_sources", {})
+    state["prompts"] = [
+        PromptItem(prompt_id=f"P{index:03d}", prompt=prompt)
+        for index, prompt in enumerate(project["prompts"], 1)
+    ]
+    state["prompt_count"] = len(state["prompts"])
+    return _audit_event_stream(state, project=project, providers=providers)
+
+
+def _run_scheduler(stop):
+    while not stop.is_set():
+        try:
+            project = projects.claim_due_project()
+            if project:
+                try:
+                    for _ in _project_audit(project):
+                        if stop.is_set():
+                            return
+                except HTTPException as exc:
+                    projects.save_run(project, "failed", message=str(exc.detail))
+                continue
+        except Exception:
+            logging.getLogger(__name__).exception("Scheduled audit failed")
+        stop.wait(60)
+
+
+@app.get("/benchmarks/noise", response_model=ProjectInput)
+def noise_benchmark():
+    from analysis.noise_case import NOISE_BENCHMARK, SITE
+
+    return ProjectInput(
+        name="Noise · Evidence-backed benchmark",
+        audit=AuditRequest(target_brand="Noise", category="Budget Bluetooth-calling smartwatches in India",
+                           website=SITE, mode="evidence", case_study="noise", country="IN",
+                           prompt_count=len(NOISE_BENCHMARK)),
+        prompts=list(NOISE_BENCHMARK),
+        question_sources={prompt: QuestionProvenance(**source) for prompt, source in NOISE_BENCHMARK.items()},
+    )
+
+
+@app.get("/projects")
+def project_list():
+    return projects.list_projects()
+
+
+@app.post("/projects", status_code=201)
+def create_project(req: ProjectInput):
+    return _save_project(req)
+
+
+@app.get("/projects/{project_id}")
+def project_detail(project_id: str):
+    return {"project": _require_project(project_id), **projects.history(project_id)}
+
+
+@app.put("/projects/{project_id}")
+def update_project(project_id: str, req: ProjectInput):
+    _require_project(project_id)
+    return _save_project(req, project_id)
+
+
+@app.post("/projects/{project_id}/runs")
+def run_project(project_id: str):
+    return StreamingResponse(
+        _project_audit(_require_project(project_id)), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/projects/{project_id}/changes", status_code=201)
+def log_change(project_id: str, req: ChangeInput):
+    _require_project(project_id)
+    projects.record_change(project_id, req.action, req.note)
+    return {"saved": True}
 
 
 @app.post("/fan-out")
@@ -239,19 +445,16 @@ def optimize_draft(req: DraftContentRequest) -> dict:
 
 class PreviewRequest(BaseModel):
     url: str = Field(..., min_length=1)
-    drafted_faq: Optional[str] = None
-    drafted_product: Optional[str] = None
+    drafted_faq: Optional[str] = Field(default=None, max_length=20000)
+    drafted_product: Optional[str] = Field(default=None, max_length=20000)
 
 
 @app.post("/optimize/preview")
 def optimize_preview(req: PreviewRequest) -> dict:
-    import urllib.request
-    before_html = ""
     try:
-        with urllib.request.urlopen(req.url, timeout=10) as resp:
-            before_html = resp.read().decode("utf-8", errors="replace")[:200000]
-    except Exception:
-        before_html = ""
+        before_html = fetch_public_text(req.url)
+    except (OSError, ValueError, LookupError) as exc:
+        raise HTTPException(status_code=400, detail="Could not fetch a public website for preview.") from exc
     injected = req.drafted_faq or req.drafted_product or ""
     if before_html:
         if "</main>" in before_html:
@@ -261,15 +464,28 @@ def optimize_preview(req: PreviewRequest) -> dict:
         else:
             after_html = before_html + injected
         # base href
-        base_tag = f'<base href="{req.url}">'
+        base_tag = f'<base href="{escape(req.url, quote=True)}">'
         before_html = before_html.replace("<head>", "<head>" + base_tag, 1) if "<head>" in before_html else base_tag + before_html
         after_html = after_html.replace("<head>", "<head>" + base_tag, 1) if "<head>" in after_html else base_tag + after_html
     else:
         after_html = ""
+    from crawler.firecrawl import AcquiredPage
+    from crawler.parser import parse_page
+
+    before_page = parse_page(AcquiredPage(url=req.url, content=before_html))
+    after_page = parse_page(AcquiredPage(url=req.url, content=after_html))
+
+    def values(page):
+        headings = (*page.headings.h1, *page.headings.h2, *page.headings.h3)
+        return (
+            "yes" if "FAQPage" in page.schema_types or any("faq" in text.casefold() or "frequently asked" in text.casefold() for text in headings) else "no",
+            ", ".join(page.schema_types) or "None detected",
+            page.meta_description or "None detected",
+        )
+
     checklist = [
-        {"row": "FAQ present", "before": "no", "after": "yes" if req.drafted_faq else "no"},
-        {"row": "Schema types", "before": "before", "after": "after"},
-        {"row": "Meta description", "before": "before", "after": "after"},
+        {"row": label, "before": before, "after": after}
+        for label, before, after in zip(("FAQ detected", "Schema types", "Meta description"), values(before_page), values(after_page))
     ]
     return {
         "banner": "Simulated preview. Not your live site and not a prediction of AI visibility. Block position is illustrative.",

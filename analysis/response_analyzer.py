@@ -15,11 +15,17 @@ from analysis.attribution import response_is_usable
 from schemas.models import AIResponse, BrandMention
 from utils.normalization import normalize_whitespace
 
-_RECOMMEND_RE = re.compile(
-    r"\brecommend(?:s|ed|ing)?\b"
-    r"|\b(?:best|top|great|good|ideal|solid|excellent|perfect)\s+(?:choice|option|pick|bet)\b",
-    re.IGNORECASE,
-)
+def _recommendation(answer: str, brand: str) -> bool | None:
+    # Match recommendations aimed at this brand and give explicit negation priority.
+    target = re.escape(brand)
+    verbs = r"recommend(?:s|ed|ing)?"
+    if re.search(rf"\b(?:not|never|cannot|can t|don t|doesn t|wouldn t) (?:\w+ ){{0,2}}{verbs} {target}(?!\w)", answer):
+        return False
+    if re.search(rf"\b{verbs} {target}(?!\w)|(?<!\w){target} is (?:a |the )?(?:best|top|great|good|ideal|solid|excellent|perfect) (?:choice|option|pick|bet)\b", answer):
+        return True
+    return None
+
+
 # A numbered list marker ("1." / "2)") captures its rank; bullet markers do not.
 _LIST_ITEM_RE = re.compile(r"^\s*(?:(\d+)[.)]|[-*•])\s+(.*)$")
 
@@ -27,6 +33,11 @@ _LIST_ITEM_RE = re.compile(r"^\s*(?:(\d+)[.)]|[-*•])\s+(.*)$")
 def _norm(text: str) -> str:
     """Lower-cased, punctuation-stripped, whitespace-collapsed text."""
     return normalize_whitespace(re.sub(r"[^\w\s]", " ", text or "")).casefold()
+
+
+def mentions_name(text: str, name: str) -> bool:
+    key = _norm(name)
+    return bool(key and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", _norm(text)))
 
 
 def _numbered_items(answer: str) -> list[tuple[int, str]]:
@@ -71,12 +82,13 @@ def analyze_response(
 
         ranks = [rank for rank, line in numbered if pattern.search(line)]
         hits = [c for c in chunks if pattern.search(_norm(c))]
+        recommendations = [_recommendation(_norm(chunk), key) for chunk in hits]
         mentions.append(
             BrandMention(
                 brand_name=label,
                 mentioned=True,
                 position=min(ranks) if ranks else None,
-                recommended=True if any(_RECOMMEND_RE.search(c) for c in hits) else None,
+                recommended=False if False in recommendations else True if True in recommendations else None,
                 context_snippet=normalize_whitespace(hits[0])[:200] if hits else None,
             )
         )

@@ -49,7 +49,7 @@ def normalize_answer_text(answer: str | None) -> str | None:
     """
     if answer is None:
         return None
-    return normalize_whitespace(answer)
+    return answer.strip()
 
 
 def derive_domain_from_url(url: str) -> str | None:
@@ -71,7 +71,7 @@ def derive_domain_from_url(url: str) -> str | None:
     return netloc[4:] if netloc.startswith("www.") else netloc
 
 
-def normalize_citation(raw: dict[str, str | None] | None) -> Citation | None:
+def normalize_citation(raw: dict[str, str | int | None] | None) -> Citation | None:
     """Convert a raw, provider-agnostic citation mapping into a `Citation`.
 
     `raw` is expected to be a plain dict with any subset of the keys
@@ -107,8 +107,12 @@ def normalize_citation(raw: dict[str, str | None] | None) -> Citation | None:
     if url and not domain:
         domain = derive_domain_from_url(url)
 
+    offsets = {
+        key: raw[key] for key in ("start_index", "end_index")
+        if isinstance(raw.get(key), int) and raw[key] >= 0
+    }
     try:
-        return Citation(url=url, title=title, domain=domain)
+        return Citation(url=url, title=title, domain=domain, **offsets)
     except ValidationError:
         # Most likely cause: `url` failed HttpUrl validation (malformed
         # link). Don't fabricate a corrected URL -- drop just the URL
@@ -124,7 +128,7 @@ CITATIONS_UNAVAILABLE = None
 
 
 def normalize_citations(
-    raw_citations: list[dict[str, str | None]] | None,
+    raw_citations: list[dict[str, str | int | None]] | None,
 ) -> list[Citation] | None:
     """Normalize a list of raw citation mappings into `Citation` objects.
 

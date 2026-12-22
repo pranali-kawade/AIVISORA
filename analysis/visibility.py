@@ -66,8 +66,7 @@ class Ratio:
 
 @dataclass(frozen=True)
 class AveragePosition:
-    """Average ordinal position of the target brand among identified brand
-    mentions, over the usable responses where it is mentioned.
+    """Average observed rank among usable responses with an explicit rank.
 
     ``value`` is ``None`` when ``sample_size == 0`` (not measurable).
     """
@@ -134,24 +133,20 @@ def _is_usable(response: AIResponse) -> bool:
 
 
 def _target_positions(response: AIResponse, target: str) -> list[int]:
-    """1-based positions of the target brand in one response.
+    """Return observed ranks for the target in a ranked response."""
+    return sorted(
+        mention.position
+        for mention in response.brand_mentions
+        if mention.mentioned and _norm(mention.brand_name) == _norm(target)
+        and mention.position is not None
+    )
 
-    Uses ``BrandMention.position`` when it is a valid int >= 1, otherwise the
-    1-based ordinal of the mention among ``mentioned is True`` brand mentions
-    in list order. Malformed rows (no name, ``mentioned`` not True) are
-    skipped. The caller uses the smallest value = the earliest mention.
-    """
-    positions: list[int] = []
-    ordinal = 0
-    for bm in getattr(response, "brand_mentions", None) or []:
-        name = getattr(bm, "brand_name", "") or ""
-        if getattr(bm, "mentioned", False) is not True or not name.strip():
-            continue
-        ordinal += 1
-        if _norm(name) == _norm(target):
-            pos = getattr(bm, "position", None)
-            positions.append(pos if isinstance(pos, int) and pos >= 1 else ordinal)
-    return sorted(positions)
+
+def _target_mentioned(response: AIResponse, target: str) -> bool:
+    return any(
+        mention.mentioned and _norm(mention.brand_name) == _norm(target)
+        for mention in response.brand_mentions
+    )
 
 
 def _target_recommended(response: AIResponse, target: str) -> bool:
@@ -196,7 +191,9 @@ def _citation_state(record: ResponseRecord) -> tuple[bool, bool]:
         return True, observed
     if record.citations_known is False:
         return False, False
-    return (True, True) if observed else (False, False)
+    if record.response.citations_known is not None:
+        return record.response.citations_known, observed
+    return observed, observed
 
 
 def _as_record(item: _Input) -> ResponseRecord:
@@ -237,7 +234,7 @@ def compute_visibility(
 
     # Mention / recommendation / position over usable responses.
     per_positions = [(_target_positions(r.response, target_brand)) for r in usable]
-    mentions = sum(1 for p in per_positions if p)
+    mentions = sum(_target_mentioned(r.response, target_brand) for r in usable)
     recommendations = sum(1 for r in usable if _target_recommended(r.response, target_brand))
     earliest = [p[0] for p in per_positions if p]
     avg_position = AveragePosition(
@@ -266,7 +263,7 @@ def compute_visibility(
     for source in _ordered_sources(records):
         src = [r for r in records if r.response.source_type == source]
         src_usable = [r for r in src if _is_usable(r.response)]
-        src_mentions = sum(1 for r in src_usable if _target_positions(r.response, target_brand))
+        src_mentions = sum(1 for r in src_usable if _target_mentioned(r.response, target_brand))
         src_recs = sum(1 for r in src_usable if _target_recommended(r.response, target_brand))
         s_known = s_observed = 0
         for r in src_usable:

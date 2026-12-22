@@ -1,38 +1,4 @@
-"""OpenRouter free-model collector (Phase 3C).
-
-Sends one benchmark prompt to an OpenRouter **free model** via OpenRouter's
-standard OpenAI-compatible chat-completions HTTP API, then funnels the raw
-provider response through the shared Phase 3A normalization layer to
-produce the existing ``schemas.models.AIResponse``. No new response schema
-is introduced.
-
-Flow:
-
-    PromptItem
-      -> OpenRouterCollector
-      -> OpenRouter API (one request)
-      -> raw response parsing
-      -> utils.normalization
-      -> existing AIResponse
-
-Zero-budget / safety constraints honoured here:
-
-- exactly one outbound request per ``collect()`` call -- no retry loop, no
-  exponential backoff, no fallback provider, no second attempt;
-- the collector is built for the configured free model
-  (``OPENROUTER_MODEL``); it never overrides the model, never switches to a
-  paid model, and never adds billing;
-- if ``OPENROUTER_API_KEY`` is absent the collector never touches the
-  network and returns a structured ``AIResponse(success=False, ...)``;
-- the API key is read only from configuration, is never logged, never put
-  into an exception message, and never stored on the returned object.
-  Error strings are additionally scrubbed of the key as a defensive
-  backstop.
-
-The HTTP call uses only the Python standard library (``urllib`` + ``json``)
-so no new dependency is required. The module is import-safe with or without
-an API key.
-"""
+"""Collect model answers through the direct API or the AeroLink gateway."""
 
 from __future__ import annotations
 
@@ -44,24 +10,16 @@ from typing import Any, Optional
 from collectors.base import BaseCollector
 from config import Settings, load_settings
 from schemas.models import AIResponse, PromptItem, SourceType
-from utils.normalization import normalize_answer_text, normalize_citations
+from utils.normalization import normalize_citations
 
 # Centralized endpoint: defined once here rather than scattered through the
 # collector. Overridable per-instance via the constructor for testing.
-OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
 
 _MISSING_KEY_MESSAGE = (
-    "OPENROUTER_API_KEY is not configured; the OpenRouter collector cannot "
-    "make a live request. Set OPENROUTER_API_KEY in the environment or .env "
-    "to enable it."
+    "OPENAI_API_KEY is not configured; the OpenAI collector cannot make a "
+    "live request. Set OPENAI_API_KEY in the environment or .env to enable it."
 )
-
-# NOTE: OpenRouter supports optional "HTTP-Referer" / "X-Title" attribution
-# headers, but they require a real, verified project URL/name. This project
-# does not have a confirmed public repository yet, so those headers are
-# deliberately not sent -- a fictional URL must never be transmitted. They
-# can be reinstated (ideally sourced from configuration) once a real URL
-# exists.
 
 
 def _perform_request(
@@ -92,8 +50,8 @@ def _perform_request(
         return int(http_error.code), body
 
 
-class OpenRouterCollector(BaseCollector):
-    """Collects a single answer from an OpenRouter free model for one prompt.
+class OpenAICollector(BaseCollector):
+    """Collects a single answer from the real OpenAI API for one prompt.
 
     Always returns a validated :class:`AIResponse` -- ``success=True`` with a
     normalized answer on success, or ``success=False`` with an
@@ -103,39 +61,65 @@ class OpenRouterCollector(BaseCollector):
     successful empty response.
     """
 
-    source_type: SourceType = SourceType.OPENROUTER_FREE
+    source_type: SourceType = SourceType.LIVE_OPENAI
 
     def __init__(
         self,
         settings: Optional[Settings] = None,
         api_url: Optional[str] = None,
+        *, search: bool = False, country: str | None = None,
     ) -> None:
         # Snapshot configuration once per instance (not per call) so tests
         # can inject settings / mutate the environment and build a fresh
         # collector.
         self._settings: Settings = settings if settings is not None else load_settings()
-        self._api_url: str = api_url or OPENROUTER_CHAT_COMPLETIONS_URL
+        self._search = search
+        self._country = country
+        via_aerolink = self._settings.aerolink_openai_configured and not search
+        self._api_key = self._settings.aerolink_api_key if via_aerolink else self._settings.openai_api_key
+        self._api_url = api_url or (
+            "https://cgapi.aerolink.lat/v1/responses" if via_aerolink else OPENAI_CHAT_COMPLETIONS_URL
+        )
+        if via_aerolink:
+            self.source_type = SourceType.AEROLINK_OPENAI
+        elif search:
+            self.source_type = SourceType.OPENAI_SEARCH
 
     # -- Public API --------------------------------------------------------
 
     @property
     def model_name(self) -> str:
-        """The configured OpenRouter model id (never a secret)."""
-        return self._settings.openrouter_model
+        """The configured OpenAI model id (never a secret)."""
+        if self.source_type == SourceType.AEROLINK_OPENAI:
+            return self._settings.aerolink_openai_model or self._settings.openai_model
+        return self._settings.openai_search_model if self._search else self._settings.openai_model
 
     def collect(self, prompt: PromptItem) -> AIResponse:
         # 1. No API key -> no network, structured failure.
-        if not self._settings.openrouter_configured:
+        if not self._api_key:
             return self._failure(prompt, _MISSING_KEY_MESSAGE)
 
         headers = {
-            "Authorization": f"Bearer {self._settings.openrouter_api_key}",
+            "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
         payload = {
             "model": self.model_name,
             "messages": [{"role": "user", "content": prompt.prompt}],
         }
+
+        if self.source_type == SourceType.AEROLINK_OPENAI:
+            payload = {
+                "model": self.model_name,
+                "input": prompt.prompt,
+                "max_output_tokens": 2048,
+                "reasoning": {"effort": "low"},
+            }
+        elif self._search:
+            payload["web_search_options"] = (
+                {"user_location": {"type": "approximate", "approximate": {"country": self._country}}}
+                if self._country else {}
+            )
 
         # 2. Exactly one request. No retry loop, no fallback.
         try:
@@ -149,7 +133,7 @@ class OpenRouterCollector(BaseCollector):
         if status < 200 or status >= 300:
             return self._failure(
                 prompt,
-                f"OpenRouter HTTP {status}: {self._scrub(self._shorten(body))}",
+                f"OpenAI HTTP {status}: {self._scrub(self._shorten(body))}",
             )
 
         # 4. Parse JSON body.
@@ -158,33 +142,40 @@ class OpenRouterCollector(BaseCollector):
         except (ValueError, TypeError) as exc:
             return self._failure(
                 prompt,
-                "OpenRouter returned a malformed JSON body: " + self._describe_error(exc),
+                "OpenAI returned a malformed JSON body: " + self._describe_error(exc),
             )
 
         # 5. Provider-signalled error object (can arrive with HTTP 200).
         if isinstance(data, dict) and data.get("error"):
             return self._failure(
                 prompt,
-                "OpenRouter returned an error: "
+                "OpenAI returned an error: "
                 + self._scrub(self._shorten(json.dumps(data.get("error")))),
             )
 
         # 6. Extract answer + any genuine citation data.
         try:
-            answer_raw = self._extract_answer_text(data)
-            raw_citations = self._extract_raw_citations(data)
+            if self.source_type == SourceType.AEROLINK_OPENAI:
+                answer_raw, raw_citations = self._extract_response_output(data)
+            else:
+                answer_raw = self._extract_answer_text(data)
+                raw_citations = self._extract_raw_citations(data)
         except Exception as exc:  # noqa: BLE001
             return self._failure(
                 prompt,
-                "OpenRouter response could not be parsed: " + self._describe_error(exc),
+                "OpenAI response could not be parsed: " + self._describe_error(exc),
             )
 
-        # 7. Normalize (Phase 3A layer).
-        answer = normalize_answer_text(answer_raw)
-        if not answer:
+        if self.source_type == SourceType.AEROLINK_OPENAI and data.get("status") == "incomplete":
+            reason = (data.get("incomplete_details") or {}).get("reason")
+            return self._failure(prompt, f"OpenAI returned an incomplete answer ({reason or 'unknown reason'}).")
+
+        # 7. Normalize (shared normalization layer).
+        answer = answer_raw
+        if not answer or not answer.strip():
             return self._failure(
                 prompt,
-                "OpenRouter returned an empty or content-free response.",
+                "OpenAI returned an empty or content-free response.",
             )
 
         # `normalize_citations` returns None ("unavailable") when the
@@ -194,12 +185,14 @@ class OpenRouterCollector(BaseCollector):
 
         # 8. Return the existing schema. Original prompt preserved verbatim.
         return AIResponse(
-            source_type=SourceType.OPENROUTER_FREE,
-            model_name=self.model_name,
+            source_type=self.source_type,
+            country=self._country,
+            model_name=data.get("model") or self.model_name,
             prompt_id=prompt.prompt_id,
             prompt=prompt.prompt,
             answer=answer,
             citations=citations,
+            citations_known=self._search or raw_citations is not None,
             success=True,
         )
 
@@ -215,11 +208,27 @@ class OpenRouterCollector(BaseCollector):
     # -- Response parsing -------------------------------------------------------
 
     @staticmethod
+    def _extract_response_output(data: Any) -> tuple[str, list[dict[str, Any]] | None]:
+        parts = []
+        citations = []
+        for item in data.get("output", []):
+            if item.get("type") != "message":
+                continue
+            for part in item.get("content", []):
+                if part.get("type") != "output_text":
+                    continue
+                parts.append(part["text"])
+                citations.extend(
+                    annotation for annotation in part.get("annotations", [])
+                    if annotation.get("type") == "url_citation"
+                )
+        return "\n".join(parts), citations or None
+
+    @staticmethod
     def _extract_answer_text(data: Any) -> Optional[str]:
-        """Pull the assistant message text out of an OpenRouter chat
-        completion. Returns ``None`` when no usable content is present
-        (which the caller treats as a failure, not a successful empty
-        answer).
+        """Pull the assistant message text out of an OpenAI chat completion.
+        Returns ``None`` when no usable content is present (which the caller
+        treats as a failure, not a successful empty answer).
         """
         if not isinstance(data, dict):
             return None
@@ -235,7 +244,7 @@ class OpenRouterCollector(BaseCollector):
             content = message.get("content")
             if isinstance(content, str):
                 return content
-            # Some providers return content as a list of typed parts.
+            # Some responses return content as a list of typed parts.
             if isinstance(content, list):
                 parts = [
                     part.get("text")
@@ -252,8 +261,8 @@ class OpenRouterCollector(BaseCollector):
         return None
 
     @staticmethod
-    def _extract_raw_citations(data: Any) -> Optional[list[dict[str, Optional[str]]]]:
-        """Extract raw citation dicts from an OpenRouter response, only when
+    def _extract_raw_citations(data: Any) -> Optional[list[dict[str, Any]]]:
+        """Extract raw citation dicts from an OpenAI response, only when
         genuine citation/URL data is actually present.
 
         Returns:
@@ -267,9 +276,11 @@ class OpenRouterCollector(BaseCollector):
             return None
 
         found_structure = False
-        raw: list[dict[str, Optional[str]]] = []
+        raw: list[dict[str, Any]] = []
 
-        # Shape 1: choices[0].message.annotations[] with url_citation entries.
+        # Shape: choices[0].message.annotations[] with url_citation entries
+        # (the Chat Completions annotation shape used for e.g. web-search
+        # results; absent for a plain text-only request, never fabricated).
         choices = data.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
             message = choices[0].get("message")
@@ -294,28 +305,10 @@ class OpenRouterCollector(BaseCollector):
                                 "url": url if isinstance(url, str) else None,
                                 "title": title if isinstance(title, str) else None,
                                 "domain": None,
+                                "start_index": cite.get("start_index"),
+                                "end_index": cite.get("end_index"),
                             }
                         )
-
-        # Shape 2: top-level "citations": list of URL strings or dicts.
-        top_level = data.get("citations")
-        if isinstance(top_level, list):
-            found_structure = True
-            for item in top_level:
-                if isinstance(item, str) and item.strip():
-                    raw.append({"url": item.strip(), "title": None, "domain": None})
-                elif isinstance(item, dict):
-                    url = item.get("url")
-                    title = item.get("title")
-                    if not url and not title:
-                        continue
-                    raw.append(
-                        {
-                            "url": url if isinstance(url, str) else None,
-                            "title": title if isinstance(title, str) else None,
-                            "domain": None,
-                        }
-                    )
 
         if not found_structure:
             return None
@@ -325,14 +318,15 @@ class OpenRouterCollector(BaseCollector):
 
     def _failure(self, prompt: PromptItem, message: str) -> AIResponse:
         return AIResponse(
-            source_type=SourceType.OPENROUTER_FREE,
+            source_type=self.source_type,
+            country=self._country,
             model_name=self.model_name,
             prompt_id=prompt.prompt_id,
             prompt=prompt.prompt,
             answer=None,
             citations=[],
             success=False,
-            error_message=self._scrub(message) or "OpenRouter collection failed.",
+            error_message=self._scrub(message) or "OpenAI collection failed.",
         )
 
     def _describe_error(self, exc: BaseException) -> str:
@@ -344,7 +338,7 @@ class OpenRouterCollector(BaseCollector):
         """Defensive backstop: never let the API key leak through a message."""
         if not text:
             return ""
-        key = self._settings.openrouter_api_key
+        key = self._api_key
         if key and key in text:
             text = text.replace(key, "***REDACTED***")
         return text
